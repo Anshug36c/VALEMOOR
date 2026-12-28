@@ -27,6 +27,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Syntax-check all game modules
         run: |
           fail=0
@@ -39,6 +44,9 @@ jobs:
             fi
           done
           exit $fail
+
+      - name: Run deterministic game tests
+        run: node site/test/node-test.mjs
 
       - name: Configure Pages
         uses: actions/configure-pages@v5

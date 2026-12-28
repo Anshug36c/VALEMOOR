@@ -1,6 +1,17 @@
 # PROGRESS
 
-Last status block: 2026-12-24 · build `m8.0` · branch `arena/01f6d28b-framerateapp`
+Current status: 2026-12-28 · build `m9.0` · branch `main`
+
+## M9 — quality-first graphics
+
+- Added deterministic procedural colour, normal and roughness textures for terrain and asphalt, and corrected terrain chunk coordinates/UV alignment.
+- Improved the procedural HDR cloud sky and environment bake; added VSM soft shadows, a local planar road reflection, thin-foliage transmission, pooled tyre particles, screen-space AO and sun shafts, camera-motion blur and expanded colour grading.
+- Defaulted to the high tier and all 12 effect bits (`4095`); `?q=low&fx=0` is the lighter fallback and `?q=auto` enables tier detection.
+- Improved the road and vegetation presentation, with roadside groves within the existing instance budget. HDR environment lighting and VSM fall back safely when floating-point render targets are unavailable.
+- Added graphics/terrain regression checks and an optional real-WebGL browser suite. Node: **126/126**; jsdom DOM/boot: pass; Chromium SwiftShader: individual masks, pixel changes, HDR readback, driving, resize, 4× MSAA depth and no-float fallback pass. Browser self-test passed on low, mid and high. No physical GPU or real phone was tested.
+- The quality-first self-test counts additional reflection/shadow/post passes and now budgets high 400 draws/1.8 M triangles, mid 250/750 k, low 200/600 k; shader-program cap is 40. These supersede the older budgets below, not measured frame-rate guarantees.
+
+The sections below are **historical milestone notes**; old statements about deferred SSAO, material-only reflections, default flags, budgets or browser availability are superseded by M9. Current limitations are in [UNVERIFIED.md](UNVERIFIED.md).
 
 ## Milestones
 

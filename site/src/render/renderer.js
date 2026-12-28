@@ -4,10 +4,11 @@
 import * as THREE from "three";
 
 export function detectTier(override) {
-  if (override === "low" || override === "mid" || override === "high") return override;
-  const params = new URLSearchParams(location.search);
-  const q = params.get("q");
+  const q = override || new URLSearchParams(location.search).get("q");
   if (q === "low" || q === "mid" || q === "high") return q;
+  // The requested default is maximum visual quality, even on slower devices.
+  // Opt into the old hardware heuristic with ?q=auto (or choose a lower tier).
+  if (q !== "auto") return "high";
 
   const canvas = document.createElement("canvas");
   const gl = canvas.getContext("webgl2");
@@ -32,10 +33,10 @@ export function detectTier(override) {
   return "low";
 }
 
-export function createRenderer(canvas, tier) {
+export function createRenderer(canvas, tier, { softShadows = false } = {}) {
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: tier !== "low", // MSAA for high/mid; SMAA lands in M6
+    antialias: tier !== "low", // MSAA for direct rendering; composer has its own MSAA target
     powerPreference: "high-performance",
     stencil: false,
     depth: true,
@@ -44,7 +45,10 @@ export function createRenderer(canvas, tier) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoft was removed in r18x; shadow.radius softens it
+  // VSM uses a filtered half-float moments map. Fall back to PCF when the
+  // browser cannot render to float targets instead of risking a black frame.
+  const floatTargets = !!renderer.getContext().getExtension("EXT_color_buffer_float");
+  renderer.shadowMap.type = softShadows && floatTargets ? THREE.VSMShadowMap : THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = true;
   renderer.setClearColor(0x0b0e12, 1);
 

@@ -1,12 +1,29 @@
-// Post FX flags (M6/M7). Pure, so node-testable without three.js.
-// ?fx= is a bitmask: 1 bloom · 2 composer path (HDR + MSAA + output) · 4 wet road
-// · 8 colour grade. Bloom and grade imply the composer. Default: 15 on mid/high,
-// 0 on low. Non-numeric or out-of-range values fall back to the tier default.
-export const FX = { BLOOM: 1, POST: 2, WET: 4, GRADE: 8 };
-export const NEEDS_COMPOSER = FX.BLOOM | FX.POST | FX.GRADE;
+// Graphics flags. The original 1/2/4/8 bits remain compatible with old links.
+// New bits can be combined in ?fx=<mask>; ?fx=0 is a low-cost fallback.
+export const FX = Object.freeze({
+  BLOOM: 1,
+  POST: 2,
+  WET: 4,
+  GRADE: 8,
+  MATERIALS: 16,
+  AO: 32,
+  REFLECTION: 64,
+  SSS: 128,
+  PARTICLES: 256,
+  VOLUMETRIC: 512,
+  MOTION: 1024,
+  SOFT_SHADOWS: 2048,
+});
+export const ALL_FX = Object.values(FX).reduce((a, b) => a | b, 0);
+export const NEEDS_COMPOSER = FX.BLOOM | FX.POST | FX.GRADE | FX.AO | FX.VOLUMETRIC | FX.MOTION;
 
-export function parseFx(search, tier) {
+export function parseFx(search) {
   const raw = new URLSearchParams(search).get("fx");
-  if (raw !== null && /^([0-9]|1[0-5])$/.test(raw)) return Number(raw);
-  return tier === "low" ? 0 : 15;
+  if (raw !== null && /^(0|[1-9][0-9]*)$/.test(raw)) {
+    const mask = Number(raw);
+    if (Number.isSafeInteger(mask) && mask <= ALL_FX) return mask;
+  }
+  // This project is configured for visual quality; ?fx=0 is available for
+  // devices that cannot maintain a comfortable frame rate.
+  return ALL_FX;
 }

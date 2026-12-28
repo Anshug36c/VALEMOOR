@@ -18,18 +18,20 @@ function levelFor(d) {
 }
 
 function buildGeometry(cx, cz, seg) {
-  const x0 = cx * CHUNK - 3000;
-  const z0 = cz * CHUNK - 3000;
+  // Chunk keys are world-space cell coordinates, not indices starting at -3000.
+  const x0 = cx * CHUNK;
+  const z0 = cz * CHUNK;
   const n = seg + 1;
   const pos = new Float32Array(n * n * 3);
   const col = new Float32Array(n * n * 3);
   const nor = new Float32Array(n * n * 3);
+  const uv = new Float32Array(n * n * 2);
   const idx = new Uint32Array(seg * seg * 6);
   const step = CHUNK / seg;
   const c = new THREE.Color();
   const nv = new THREE.Vector3();
 
-  let p = 0;
+  let p = 0, t = 0;
   for (let iz = 0; iz < n; iz++) {
     for (let ix = 0; ix < n; ix++) {
       const x = x0 + ix * step;
@@ -40,6 +42,7 @@ function buildGeometry(cx, cz, seg) {
       nor[p] = nv.x; nor[p + 1] = nv.y; nor[p + 2] = nv.z;
       colorAt(y, nv.y, x, z, c);
       col[p] = c.r; col[p + 1] = c.g; col[p + 2] = c.b;
+      uv[t++] = x / 24; uv[t++] = z / 24; // seamless world-space tiling
       p += 3;
     }
   }
@@ -56,6 +59,7 @@ function buildGeometry(cx, cz, seg) {
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
   geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeBoundingSphere();
   return geo;
@@ -122,8 +126,8 @@ export function createChunks({ scene, material, tier, seed }) {
   }
 
   function update(camX, camZ, budgetMs) {
-    const cx = Math.round(camX / CHUNK);
-    const cz = Math.round(camZ / CHUNK);
+    const cx = Math.floor(camX / CHUNK);
+    const cz = Math.floor(camZ / CHUNK);
     if (cx !== center.x || cz !== center.z) {
       center.x = cx;
       center.z = cz;
@@ -170,8 +174,8 @@ export function createChunks({ scene, material, tier, seed }) {
     getGeometry: (k) => (chunks.get(k) ? chunks.get(k).mesh.geometry : null),
     totalGenerated: () => generated,
     forceCenter(x, z) {
-      center.x = Math.round(x / CHUNK) + 1; // force refresh on next update
-      center.z = Math.round(z / CHUNK);
+      center.x = Math.floor(x / CHUNK) + 1; // force refresh on next update
+      center.z = Math.floor(z / CHUNK);
     },
     seed,
   };

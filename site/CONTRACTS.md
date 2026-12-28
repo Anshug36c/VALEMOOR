@@ -3,12 +3,11 @@
 Read this before writing any file; update it after changing one. Signatures are
 authoritative — callers may depend on them without reading the implementation.
 
-Flags (URL query): `?q=low|mid|high` tier override · `?cam=free|drive`
+Flags (URL query): `?q=low|mid|high|auto` tier override (default high; auto uses device heuristics) · `?cam=free|drive`
 camera mode (`drive`|`free`; legacy `cinematic` = `drive`) · `?stats=1` HUD ·
 `?auto=0` disables attract autopilot · `?audio=0` mutes engine audio ·
 `?traffic=0` no traffic · `?touch=1|0` force touch controls on/off ·
-`?fx=N` post FX bitmask (M6–M7): 1 bloom · 2 composer (HDR, MSAA, output) · 4 wet road · 8 colour grade (0–15).
-Default 15 on mid/high, 0 on low. Bloom and grade imply the composer.
+`?fx=N` graphics bitmask (0–4095; default 4095 on all tiers). Bits: 1 bloom, 2 composer, 4 wet road, 8 grade, 16 generated surface maps, 32 AO, 64 reflection, 128 foliage transmission, 256 particles, 512 sun shafts, 1024 camera-motion blur, 2048 soft shadows. Bloom, grade, AO, shafts and motion imply the composer.
 
 ## src/core/loop.js
 ```js
@@ -212,7 +211,8 @@ Hold buttons: ◀ ▶ BRAKE GAS HAND NITRO. Tap buttons: CAM MENU.
 
 ## src/world/roadmesh.js
 ```js
-addRoadMeshes(scene, roads, { wet })   // seven layers, one draw call each; wet = darker, glossier carriageway (roughness 0.26); shoulder = gravel
+addRoadMeshes(scene, roads, { wet=false, maps=null }) → { road, roadMaterial }
+// seven layers; wet = darker, glossier carriageway (roughness 0.38); optional generated maps
 ```
 
 ## src/core/selftest-m5.js
@@ -229,8 +229,9 @@ runSelfTests(game) → Promise<{ build, tier, pass, results:[{id,label,pass,deta
 
 ## src/render/renderer.js
 ```js
-detectTier(override?) → "low"|"mid"|"high"   // ?q= wins, then GPU heuristics
-createRenderer(canvas, tier) → { renderer, size:{w,h,dpr}, resize() }
+detectTier(override?) → "low"|"mid"|"high"   // explicit override or ?q=, else high; ?q=auto uses heuristics
+createRenderer(canvas, tier, { softShadows=false }?) → { renderer, size:{w,h,dpr}, resize() }
+// VSM when requested and float render targets are supported; otherwise PCF
 ```
 
 ## src/render/sky.js
@@ -238,40 +239,45 @@ createRenderer(canvas, tier) → { renderer, size:{w,h,dpr}, resize() }
 createSky(renderer, scene) → {
   update(),                        // bakes env when dirty
   setSun(elevationRad, azimuthRad),
-  sunDir: Vector3, sunColor: Color,
-  envTexture: Texture|null, dispose()
+  sunDir: Vector3, sunColor: Color, sunIntensity: number,
+  hdrSupported: boolean, envTexture: Texture|null, dispose()
 }
 ```
-Two materials share uniforms: display (tonemapped) + env (raw, for PMREM).
-M8: value-noise clouds on the upper dome, lit toward the sun, plus a wider sun glow.
-The cloud shader is checked with `shaderCompiles` (glcheck.js); on failure it falls back to
-the plain gradient (FRAG_PLAIN) and logs `shader disabled:`.
-Golden-hour default: el 0.24 rad, az 3.7 rad.
+Two materials share uniforms: display (tonemapped) + env (raw, for an HDR PMREM bake when float targets are supported). Without float targets, the visible procedural sky remains but `envTexture` is null. Value-noise clouds and a bright HDR sun light the sky. The shader is checked with `shaderCompiles`; on failure it falls back to a plain gradient. Golden-hour default: el 0.24 rad, az 3.7 rad.
 
 ## src/render/post.js
 ```js
-FX = { BLOOM: 1, POST: 2, WET: 4 }
-parseFx(search, tier) → bits                 // ?fx=0..7, else 7 (mid/high) or 0 (low)
-createPost({ renderer, scene, camera, tier, bits }) → Promise<{
-  render(),                                  // resets renderer.info once, then composer.render()
+// fx.js exports FX, ALL_FX=4095, NEEDS_COMPOSER, parseFx(search) → bits; post.js re-exports them.
+createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor }) → Promise<{
+  render(beforeRender?),                     // resets renderer.info, invokes reflection, renders composer
   resize(),                                  // also bound to window resize
-  info: { hdr, samples, bloom },
-  dispose()
+  info: { hdr, samples, bloom, grade, ao, volumetric, motion },
+  grade, screen, dispose()
 }>
 ```
-Loads `three/addons/postprocessing/*` by dynamic import (10 files, ~15 KB gz) after
-the first frame. Composer target is HalfFloat HDR with 4× MSAA on mid/high (8-bit
-fallback when EXT_color_buffer_float is missing). Bloom: strength 0.32, radius 0.45,
-threshold 0.88. `renderer.info.autoReset` is set to false while the composer runs,
-so `diag` draw counts cover every pass.
+Loads `three/addons/postprocessing/*` dynamically after the first frame. The composer uses a half-float HDR target and 4× MSAA on mid/high, with an 8-bit fallback if `EXT_color_buffer_float` is absent. The depth-aware screen pass shares the beauty pass depth and implements SSAO, sun shafts and camera-motion blur. Bloom is followed by output and colour grading. `renderer.info.autoReset` is disabled while the composer runs so diagnostics count all passes.
 
 ## src/render/shadows.js
 ```js
-createShadows(sunLight, sunDir, tier) → {
+createShadows(sunLight, sunDir, tier, { soft=false }?) → {
   follow(targetVec3), extent: number, mapSize: number
 }
 ```
 Texel-snapped follow camera. One cascade (deviation — see UNVERIFIED.md).
+
+## src/render graphics enhancements
+```js
+buildNoiseField(size=256, seed=1) → Float32Array
+createSurfaceMaps({ size=256, seed=1, anisotropy=1, kind='terrain' }) → { color, normal, roughness, dispose() }
+createGraphics({ renderer, scene, camera, tier, bits, seed }) → {
+  terrainMaps, asphaltMaps, particles, reflection, attachRoad(road), update(dt,car), renderReflection(car), dispose()
+}
+createRoadReflection({ renderer, scene, camera, road, tier }) → { render(car), resize(), target, uniforms, dispose() }
+createParticles({ scene, tier, seed }) → { points, update(dt,car), resize(height,dpr), capacity, active, dispose() }
+addFoliageScattering(material, sunDirection, strength?) → uniforms
+createScreenController({ ShaderPass, camera, sunDir, sunColor, bits }) → { pass, prepare(), finish(), resize(width,height,dpr) }
+```
+Respectively implemented in `surface-maps.js`, `enhancements.js`, `reflection.js`, `particles.js`, `scattering.js` and `screen-fx.js`. Screen effects and foliage transmission are real-time approximations; the reflection is local to a horizontal plane near the car.
 
 ## src/world/terrain.js
 ```js
@@ -299,7 +305,7 @@ createChunks({ scene, material, tier, seed }) → {
 }
 ```
 Levels by distance: <260 m seg40 · <540 m seg20 · else seg10.
-Radius: high 4 · mid/low 3. Geometry depends only on (cx, cz).
+Radius: high 4 · mid/low 3. Geometry depends only on (cx, cz); keys are world-space cells (`floor(x/CHUNK)`), and terrain UVs tile continuously in world space.
 
 ## src/world/roads.js
 ```js
@@ -313,11 +319,11 @@ Layers are world-space, one draw call each; markings use polygonOffset.
 
 ## src/world/props.js
 ```js
-createProps({ scene, tier }) → { counts:{trees,rocks,broad,conifer,shrub,rock}, meshes:[] }
-M8: broadleaf (trunk + canopy), conifer (trunk + 3 cone tiers) and shrubs, placed by
-altitude, slope and a clumped forest mask. Nothing is placed where road influence > 0.2.
-Caps per tier: broad 300/450/600, conifer 250/380/520, shrub 500/800/1100, rock 140/260 (low/mid/high).
+createProps({ scene, tier, roads=null, scattering=false, sunDir=null }) → {
+  counts:{trees,rocks,roadside,broad,conifer,shrub,rock}, meshes:[]
+}
 ```
+Broadleaf, conifer and shrub instances follow altitude, slope and a clumped forest mask. When roads are provided, part of the broadleaf budget is placed in roadside groves; road influence > 0.2 remains clear. Caps per tier: broad 300/450/600, conifer 250/380/520, shrub 500/800/1100, rock 140/260 (low/mid/high).
 
 ## src/main.js (entry)
 Boots the scene, exposes `window.__game`:
@@ -325,7 +331,7 @@ Boots the scene, exposes `window.__game`:
 { BUILD, tier, scene, camera, renderer, loop, chunks, roads, props, sky, input,
   diag, camState, sound, economy, traffic, hud, menu, touch,
   driver, car, assembly, profile, attract, spawn,      // getters follow the live driver
-  fxBits, post,                                        // ?fx bitmask · post = composer or null until attached
+  fxBits, graphics, post,                              // post = composer or null until attached
   step(n), tick(n), teleport(x, z) }
 ```
 Fixed step 1/60 s; the car integrates at 240 Hz inside each step. The attract
@@ -361,15 +367,11 @@ on touch devices held upright, and calls `onChange` on every change. `main.js` w
 - Speed FOV (58→70) and free-fly FOV (62) are unchanged in landscape.
 
 ### src/render/fx.js (pure)
-`FX = { BLOOM:1, POST:2, WET:4, GRADE:8 }`, `NEEDS_COMPOSER`, `parseFx(search, tier)`.
-`post.js` re-exports these.
+`FX` defines the 12 bit flags listed at the top of this file; `ALL_FX=4095`, `NEEDS_COMPOSER`, and `parseFx(search)` are re-exported by `post.js`.
 
 ### src/render/grade.js
-- `GRADE_SHADER`: ShaderPass material. Uniforms `uWarm 0.1`, `uCool 0.07`,
-  `uContrast 0.1`, `uVignette 0.3`. Runs after the output pass, in display space.
-- `gradeCompiles(gl)`: compiles the vertex and fragment stages on the live context
-  with GLSL-3 prefixes. The grade pass is added only if both compile. A failure logs
-  `colour grade disabled` and leaves the scene un-graded instead of black.
+- `GRADE_SHADER`: display-space ShaderPass. Defaults: `uWarm 0.14`, `uCool 0.08`, `uContrast 0.13`, `uVignette 0.2`, `uSaturation 0.08`, `uGrain 0.012`.
+- `gradeCompiles(gl)`: compiles both stages on the live context. On failure the grade is skipped and `shader disabled:` is logged.
 
 ### post.js (changed)
 `createPost` returns `grade` (the ShaderPass, for runtime tuning) and

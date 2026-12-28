@@ -200,8 +200,14 @@ function merge(list) {
     g.dispose();
   }
   const out = new THREE.BufferGeometry();
+  const uv = new Float32Array((pos.length / 3) * 2);
+  for (let i = 0, u = 0; i < pos.length; i += 3) {
+    uv[u++] = pos[i] / 12;
+    uv[u++] = pos[i + 2] / 12;
+  }
   out.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   out.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+  out.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   out.setIndex(idx);
   return out;
 }

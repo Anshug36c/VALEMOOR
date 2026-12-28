@@ -8,13 +8,14 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SITE = path.resolve(here, "..");
+const { NEEDS_COMPOSER } = await import("../src/render/fx.js");
 const require = createRequire(import.meta.url);
 const { JSDOM } = require("jsdom");
 
-// BOOT_QS selects the variant. Default mid tier, fx 7 (composer + bloom + wet road).
-// Run again with BOOT_QS="?q=low" to check the no-post path (fx 0).
-const URL_QS = process.env.BOOT_QS ?? "?q=mid&audio=0";
-const EXPECT_TIER = (URL_QS.match(/q=(low|mid|high)/) || [])[1] || "mid";
+// BOOT_QS selects the variant. The default tier and feature mask favour quality.
+// For the low-cost path, use BOOT_QS="?q=low&fx=0&audio=0".
+const URL_QS = process.env.BOOT_QS ?? "?audio=0";
+const EXPECT_TIER = (URL_QS.match(/q=(low|mid|high)/) || [])[1] || "high";
 const body = `<!doctype html><html><body>
 <canvas id="view"></canvas>
 <div id="loading" class="overlay"><p id="load-stage"></p><div class="bar"><div id="load-bar"></div></div></div>
@@ -179,9 +180,9 @@ if (g) {
 
 // post FX attaches after frame 1 via a dynamic import; wait for it (bounded)
 let postWait = 0;
-if (g) while (!g.post && g.fxBits & 3 && postWait < 100) { await new Promise((r) => setTimeout(r, 50)); postWait++; }
-const expectPost = !!(g && (g.fxBits & 3));
-check("b9", "post FX: composer attaches iff fx bit 1 or 2 is set, and the frame renders", () => {
+if (g) while (!g.post && (g.fxBits & NEEDS_COMPOSER) && postWait < 100) { await new Promise((r) => setTimeout(r, 50)); postWait++; }
+const expectPost = !!(g && (g.fxBits & NEEDS_COMPOSER));
+check("b9", "post FX: composer attaches when an enabled effect needs it, and the frame renders", () => {
   if (!g) throw new Error("no game");
   if (!!g.post !== expectPost) throw new Error(`post ${!!g.post}, expected ${expectPost} (fx ${g.fxBits})`);
   g.step(30);
@@ -224,7 +225,7 @@ check("b12", "rotation: back to landscape restores the spec FOV band", () => {
   if (W.document.documentElement.dataset.orient !== "landscape") throw new Error("data-orient not landscape");
   return `aspect ${cam.aspect.toFixed(2)}, fov ${cam.fov.toFixed(1)}°`;
 });
-check("b13", "grade pass attaches with the default fx bits (mid/high)", () => {
+check("b13", "grade pass attaches when its fx bit is enabled", () => {
   if (!g) throw new Error("no game");
   if (!g.post) return "skipped: no composer for this variant";
   const want = (g.fxBits & 8) !== 0;

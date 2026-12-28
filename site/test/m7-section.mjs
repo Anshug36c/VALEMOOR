@@ -1,7 +1,7 @@
 // M7 section: rotation fit, rotate prompt rule, post FX flags, grade shader.
 // All pure functions (no three.js, no DOM). Called from node-test.mjs.
 import { orientationOf, fitVfov, shouldShowRotate } from "../src/core/screen.js";
-import { parseFx, FX, NEEDS_COMPOSER } from "../src/render/fx.js";
+import { parseFx, FX, ALL_FX, NEEDS_COMPOSER } from "../src/render/fx.js";
 import { GRADE_SHADER, gradeCompiles } from "../src/render/grade.js";
 
 const hfov = (v, a) => (2 * Math.atan(Math.tan((v * Math.PI) / 360) * a) * 180) / Math.PI;
@@ -36,14 +36,15 @@ export function runM7Section({ ok }) {
   ok(rotOk, "rotate prompt: shown only for portrait touch devices that have not dismissed it");
 
   // FX flags
-  ok(parseFx("", "mid") === 15 && parseFx("", "high") === 15, "fx: default 15 on mid/high");
-  ok(parseFx("", "low") === 0, "fx: default 0 on low");
-  ok(parseFx("?fx=0", "high") === 0, "fx: ?fx=0 turns everything off");
-  ok(parseFx("?fx=8", "low") === 8, "fx: ?fx=8 enables only the grade on low");
-  ok(parseFx("?fx=15", "low") === 15, "fx: ?fx=15 is the top of the range");
-  ok(parseFx("?fx=16", "mid") === 15 && parseFx("?fx=-1", "mid") === 15, "fx: out-of-range values fall back");
-  ok(parseFx("?fx=abc", "low") === 0 && parseFx("?fx=2.5", "mid") === 15, "fx: non-integer values fall back");
-  ok(NEEDS_COMPOSER === (FX.BLOOM | FX.POST | FX.GRADE), "fx: bloom, composer and grade all need the composer");
+  ok(parseFx("") === ALL_FX, "fx: maximum-quality default");
+  ok(parseFx("?q=low") === ALL_FX, "fx: quality mask is independent of tier");
+  ok(parseFx("?fx=0") === 0, "fx: ?fx=0 turns optional effects off");
+  ok(parseFx("?fx=8") === 8, "fx: ?fx=8 enables only the grade");
+  ok(parseFx("?fx=15") === 15, "fx: legacy 15 mask remains compatible");
+  ok(parseFx(`?fx=${ALL_FX}`) === ALL_FX, "fx: full mask is accepted");
+  ok(parseFx(`?fx=${ALL_FX + 1}`) === ALL_FX && parseFx("?fx=-1") === ALL_FX, "fx: out-of-range values fall back");
+  ok(parseFx("?fx=abc") === ALL_FX && parseFx("?fx=2.5") === ALL_FX, "fx: non-integer values fall back");
+  ok(NEEDS_COMPOSER === (FX.BLOOM | FX.POST | FX.GRADE | FX.AO | FX.VOLUMETRIC | FX.MOTION), "fx: depth effects and grading need the composer");
   ok((NEEDS_COMPOSER & FX.WET) === 0, "fx: wet road alone does not need the composer");
 
   // grade shader: uniforms declared in GLSL match the JS uniform table

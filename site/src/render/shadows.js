@@ -10,7 +10,7 @@ import * as THREE from "three";
 
 const UP = new THREE.Vector3(0, 1, 0);
 
-export function createShadows(sunLight, sunDir, tier) {
+export function createShadows(sunLight, sunDir, tier, { soft = false } = {}) {
   const mapSize = tier === "high" ? 2048 : tier === "mid" ? 1536 : 1024;
   const extent = tier === "high" ? 170 : tier === "mid" ? 140 : 110;
   const dist = 420;
@@ -25,7 +25,8 @@ export function createShadows(sunLight, sunDir, tier) {
   sunLight.shadow.camera.bottom = -extent;
   sunLight.shadow.bias = -0.0004;
   sunLight.shadow.normalBias = 0.035;
-  sunLight.shadow.radius = 1.6; // PCF blur radius (texels)
+  sunLight.shadow.radius = soft ? 3.2 : 1.6;
+  sunLight.shadow.blurSamples = soft ? 12 : 8; // variance-shadow filter taps
 
   // Precompute the light's basis for texel snapping (sun direction is fixed).
   const zAxis = sunDir.clone().normalize(); // light-space +Z points at the sun

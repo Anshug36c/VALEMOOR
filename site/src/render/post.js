@@ -1,14 +1,13 @@
-// Post-processing (M6): HDR composer → optional bloom → output pass (ACES + sRGB)
-// → optional colour grade. Addons are loaded with dynamic import() after the
-// first frame, so the boot path and the low tier never wait for them.
-// Flags live in fx.js (re-exported here).
+// HDR scene → depth-aware AO/shafts/motion → bloom → output → colour grade.
+// Addons load after the first frame; ?fx=0 retains the direct-render fallback.
 import * as THREE from "three";
 import { GRADE_SHADER, gradeCompiles } from "./grade.js";
+import { createScreenController, screenCompiles } from "./screen-fx.js";
 import { FX } from "./fx.js";
 
-export { FX, NEEDS_COMPOSER, parseFx } from "./fx.js";
+export { FX, ALL_FX, NEEDS_COMPOSER, parseFx } from "./fx.js";
 
-export async function createPost({ renderer, scene, camera, tier, bits }) {
+export async function createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor }) {
   const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }, { ShaderPass }] = await Promise.all([
     import("three/addons/postprocessing/EffectComposer.js"),
     import("three/addons/postprocessing/RenderPass.js"),
@@ -17,44 +16,72 @@ export async function createPost({ renderer, scene, camera, tier, bits }) {
     import("three/addons/postprocessing/ShaderPass.js"),
   ]);
 
-  // HDR needs EXT_color_buffer_float; without it fall back to 8-bit (tone map is then clipped).
   const gl = renderer.getContext();
   const hdr = !!gl.getExtension("EXT_color_buffer_float");
-  const samples = tier === "low" ? 0 : 4; // MSAA on the composer target (WebGL 2)
+  const samples = tier === "low" ? 0 : 4;
+  const needsDepth = !!(bits & (FX.AO | FX.VOLUMETRIC | FX.MOTION));
   const target = new THREE.WebGLRenderTarget(1, 1, {
-    type: hdr ? THREE.HalfFloatType : THREE.UnsignedByteType, samples,
+    type: hdr ? THREE.HalfFloatType : THREE.UnsignedByteType, samples, depthBuffer: true,
   });
+  if (needsDepth) {
+    target.depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
+    target.depthTexture.format = THREE.DepthFormat;
+    target.depthTexture.minFilter = target.depthTexture.magFilter = THREE.NearestFilter;
+    target.resolveDepthBuffer = true;
+  }
 
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
+  const screen = needsDepth && screenCompiles(gl)
+    ? createScreenController({ ShaderPass, camera, sunDir, sunColor, bits }) : null;
+  if (screen) composer.addPass(screen.pass); // reads the beauty pass's own depth
   const bloom = bits & FX.BLOOM ? new UnrealBloomPass(new THREE.Vector2(1, 1), 0.32, 0.45, 0.88) : null;
-  if (bloom) composer.addPass(bloom); // threshold 0.88: only the sun glints and lamps bloom
-  composer.addPass(new OutputPass()); // tone map + sRGB, so the composer path matches direct output
+  if (bloom) {
+    // The vendored bloom addon defaults to half-float even on LDR hardware.
+    // Select byte targets before first use when float framebuffer support is absent.
+    if (!hdr) {
+      for (const rt of [bloom.renderTargetBright, ...bloom.renderTargetsHorizontal, ...bloom.renderTargetsVertical]) {
+        rt.texture.type = THREE.UnsignedByteType;
+      }
+    }
+    composer.addPass(bloom);
+  }
+  composer.addPass(new OutputPass()); // HDR to ACES/sRGB
   const grade = (bits & FX.GRADE) && gradeCompiles(gl) ? new ShaderPass(GRADE_SHADER) : null;
-  if (grade) composer.addPass(grade); // display-space grade, runs last
+  if (grade) composer.addPass(grade);
 
-  // Per-frame draw counts must cover every pass, so reset once here, not per render() call.
+  // Count the reflection and every post pass, not just the final fullscreen draw.
   renderer.info.autoReset = false;
-
   function resize() {
-    composer.setPixelRatio(renderer.getPixelRatio());
+    const dpr = renderer.getPixelRatio();
+    composer.setPixelRatio(dpr);
     composer.setSize(window.innerWidth, window.innerHeight);
+    screen?.resize(window.innerWidth, window.innerHeight, dpr);
   }
   resize();
   window.addEventListener("resize", resize);
 
   return {
-    render() {
+    render(beforeRender) {
       renderer.info.reset();
+      if (beforeRender) beforeRender();
+      screen?.prepare();
       composer.render();
+      screen?.finish();
     },
     resize,
-    info: { hdr, samples, bloom: !!bloom, grade: !!grade },
-    grade, // ShaderPass: tune at runtime via grade.uniforms.uWarm.value etc.
+    info: {
+      hdr, samples, bloom: !!bloom, grade: !!grade,
+      ao: !!screen && !!(bits & FX.AO),
+      volumetric: !!screen && !!(bits & FX.VOLUMETRIC),
+      motion: !!screen && !!(bits & FX.MOTION),
+    },
+    grade,
+    screen,
     dispose() {
       window.removeEventListener("resize", resize);
+      for (const pass of composer.passes) pass.dispose?.();
       composer.dispose();
-      target.dispose();
     },
   };
 }

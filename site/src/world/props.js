@@ -3,6 +3,7 @@
 // Draw calls: broadleaf trunk + canopy, conifer trunk + cones, shrubs, rocks.
 import * as THREE from "three";
 import { heightAt, normalAt, roadInfluenceAt } from "./terrain.js";
+import { addFoliageScattering } from "../render/scattering.js";
 
 const VERGE = 0.2; // road influence above this keeps vegetation out (~12 m from centreline)
 const UP = new THREE.Vector3(0, 1, 0);
@@ -42,17 +43,21 @@ function makeTrunk(height = 2.4, rTop = 0.16, rBot = 0.26) {
   return g;
 }
 
-function makeCanopy() { // broadleaf: flattened icosahedron, flat underside
-  const g = new THREE.IcosahedronGeometry(1.7, 0);
-  g.scale(1, 1.3, 1);
-  g.translate(0, 3.5, 0);
-  const p = g.getAttribute("position");
-  for (let i = 0; i < p.count; i++) {
-    const y = p.getY(i);
-    if (y < 2.4) p.setY(i, 2.4 + (y - 2.4) * 0.35);
-  }
-  g.computeVertexNormals();
-  return g;
+function makeCanopy(detail = 0) { // overlapping lobes give broadleaf trees a fuller silhouette
+  const lobes = [
+    [0, 3.55, 0, 1.3, 1.15], [-0.9, 3.4, 0.1, 0.98, 0.95],
+    [0.95, 3.5, 0.05, 1.05, 0.95], [-0.25, 4.25, -0.35, 1.05, 1.05],
+    [0.25, 3.55, 0.8, 0.95, 0.9],
+  ];
+  const parts = lobes.map(([x, y, z, r, stretch]) => {
+    const g = new THREE.IcosahedronGeometry(r, detail);
+    g.scale(1, stretch, 1);
+    g.translate(x, y, z);
+    return g;
+  });
+  const canopy = mergeGeos(parts);
+  parts.forEach((g) => g.dispose());
+  return canopy;
 }
 
 function makeConifer() { // three stacked cones, merged into one geometry
@@ -90,7 +95,7 @@ function instanced(geo, mat, cap, shadow) {
   return m;
 }
 
-export function createProps({ scene, tier }) {
+export function createProps({ scene, tier, roads = null, scattering = false, sunDir = null }) {
   const rng = mulberry32(0xa11ce);
   const caps = {
     broad: tier === "low" ? 300 : tier === "mid" ? 450 : 600,
@@ -101,16 +106,21 @@ export function createProps({ scene, tier }) {
 
   const trunkGeo = makeTrunk();
   const coniferTrunkGeo = makeTrunk(2.0, 0.12, 0.2);
-  const canopyGeo = makeCanopy();
+  const canopyGeo = makeCanopy(tier === "high" ? 1 : 0);
   const coniferGeo = makeConifer();
   const shrubGeo = makeShrub();
   const rockGeo = makeRock();
 
   const barkMat = new THREE.MeshStandardMaterial({ color: "#4a3a2c", roughness: 0.95, metalness: 0 });
-  const canopyMat = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.9, metalness: 0 });
-  const coniferMat = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.92, metalness: 0 });
-  const shrubMat = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.95, metalness: 0 });
+  const canopyMat = new THREE.MeshStandardMaterial({ color: "#5d863f", roughness: 0.9, metalness: 0 });
+  const coniferMat = new THREE.MeshStandardMaterial({ color: "#3e7251", roughness: 0.92, metalness: 0 });
+  const shrubMat = new THREE.MeshStandardMaterial({ color: "#668d47", roughness: 0.95, metalness: 0 });
   const rockMat = new THREE.MeshStandardMaterial({ color: "#8d8578", roughness: 0.92, metalness: 0 });
+  if (scattering && sunDir) {
+    addFoliageScattering(canopyMat, sunDir, 0.32);
+    addFoliageScattering(coniferMat, sunDir, 0.24);
+    addFoliageScattering(shrubMat, sunDir, 0.28);
+  }
 
   const broadTrunks = instanced(trunkGeo, barkMat, caps.broad, true);
   const broadCanopies = instanced(canopyGeo, canopyMat, caps.broad, true);
@@ -145,10 +155,7 @@ export function createProps({ scene, tier }) {
   // forest mask: clumps, not uniform scatter (shared by the two tree species)
   const forest = (x, z) => Math.sin(x * 0.0031) * Math.cos(z * 0.0027) + Math.sin((x + z) * 0.0013);
 
-  place("broad", caps.broad * 6, 2400, (x, z, h) => {
-    if (h > 70 || nrm.y < 0.72) return false;
-    return forest(x, z) > 0.15;
-  }, (x, h, z, i) => {
+  function putBroad(x, h, z, i) {
     const s = 0.7 + rng() * 1.5;
     pos.set(x, h - 0.1, z);
     q.setFromAxisAngle(UP, rng() * Math.PI * 2);
@@ -159,7 +166,30 @@ export function createProps({ scene, tier }) {
     const tint = 0.82 + rng() * 0.36;
     col.setRGB(tint * (0.9 + rng() * 0.15), tint, tint * (0.72 + rng() * 0.2));
     broadCanopies.setColorAt(i, col);
-  });
+  }
+
+  // Reserve part of the existing instance budget for forest groves visible
+  // from the driving route, while leaving the road and its verge clear.
+  const line = roads?.centreline || [];
+  const roadsideLimit = Math.floor(caps.broad * 0.6);
+  if (line.length > 2) {
+    for (let i = 0; i < roadsideLimit * 5 && n.broad < roadsideLimit; i++) {
+      const j = Math.floor(rng() * line.length);
+      const p = line[j], a = line[(j + line.length - 1) % line.length], b = line[(j + 1) % line.length];
+      const dx = b.x - a.x, dz = b.z - a.z, inv = 1 / (Math.hypot(dx, dz) || 1);
+      const offset = (rng() < 0.5 ? -1 : 1) * (22 + rng() * 48);
+      const x = p.x - dz * inv * offset, z = p.z + dx * inv * offset;
+      const h = heightAt(x, z);
+      normalAt(x, z, nrm);
+      if (h > 70 || nrm.y < 0.72 || roadInfluenceAt(x, z) > VERGE || forest(x, z) <= 0.15) continue;
+      putBroad(x, h, z, n.broad++);
+    }
+  }
+  const roadside = n.broad;
+  place("broad", caps.broad * 6, 2400, (x, z, h) => {
+    if (h > 70 || nrm.y < 0.72) return false;
+    return forest(x, z) > 0.15;
+  }, putBroad);
 
   place("conifer", caps.conifer * 6, 2500, (x, z, h) => {
     if (h < 35 || h > 130 || nrm.y < 0.6) return false;
@@ -218,7 +248,7 @@ export function createProps({ scene, tier }) {
   scene.add(...all);
 
   return {
-    counts: { trees: n.broad + n.conifer, rocks: n.rock, ...counts },
+    counts: { trees: n.broad + n.conifer, rocks: n.rock, roadside, ...counts },
     meshes: all,
   };
 }

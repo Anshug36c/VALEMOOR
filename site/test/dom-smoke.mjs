@@ -5,7 +5,8 @@
 //   NODE_PATH=/tmp/domtest/node_modules node site/test/dom-smoke.mjs
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createRequire } from "node:module";
+import { createRequire, register } from "node:module";
+register("./boot-hooks.mjs", import.meta.url); // resolve the vendored three.js without a symlink
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SITE = path.resolve(here, "..");
 const SRC_DIR = path.join(SITE, "src");

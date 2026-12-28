@@ -73,10 +73,14 @@ void main() {
   if (elev > 0.0) {
     vec2 cp = dir.xz / (elev + 0.12) * 1.6;
     float cov = smoothstep(0.42, 0.78, fbm2(cp));
+    float highCloud = smoothstep(0.58, 0.78, 0.65 * vnoise2(cp * 2.1 + vec2(17.0, 8.0)) +
+      0.35 * vnoise2(cp * 4.2 - vec2(4.0, 9.0)));
     float edge = smoothstep(0.0, 0.25, elev);
     vec3 lit = mix(uHorizon, uSunCol, 0.55) * 1.05;
     vec3 shade = uTop * 0.55 + uHorizon * 0.25;
     col = mix(col, mix(shade, lit, 0.6 + 0.4 * d), cov * edge * 0.85);
+    col = mix(col, lit * 0.9, highCloud * edge * 0.24);
+    col += uSunCol * pow(d, 18.0) * cov * edge * 0.3; // bright cloud edges in HDR
   }
   float glow = pow(d, 220.0) * 0.9 + pow(d, 24.0) * 0.18 + pow(d, 5.0) * 0.05;
   float disc = smoothstep(0.99935, 0.99975, d);
@@ -89,10 +93,10 @@ void main() {
 export function createSky(renderer, scene) {
   const uniforms = {
     uSunDir: { value: new THREE.Vector3(0.4, 0.35, -0.85).normalize() },
-    uTop: { value: new THREE.Color("#2f5f9e") },
-    uHorizon: { value: new THREE.Color("#d8c9a8") },
+    uTop: { value: new THREE.Color("#3469a6") },
+    uHorizon: { value: new THREE.Color("#e0c9a4") },
     uSunCol: { value: new THREE.Color("#ffd9a0") },
-    uSunIntensity: { value: 14.0 },
+    uSunIntensity: { value: 18.0 }, // >1 linear radiance is preserved in the HDR bake
   };
 
   const geo = new THREE.SphereGeometry(2600, 40, 20);
@@ -123,11 +127,16 @@ export function createSky(renderer, scene) {
   envDome.frustumCulled = false;
   envScene.add(envDome);
 
-  const pmrem = new THREE.PMREMGenerator(renderer);
+  // PMREM in our three.js version renders into half-float cube targets.
+  // If those are unsupported, keep the visible procedural sky and direct /
+  // hemisphere lights rather than attempting an incomplete HDR framebuffer.
+  const hdrSupported = !!gl.getExtension("EXT_color_buffer_float");
+  const pmrem = hdrSupported ? new THREE.PMREMGenerator(renderer) : null;
   let envRT = null;
   let dirty = true;
 
   function bake() {
+    if (!pmrem) { dirty = false; return null; }
     const prev = envRT;
     envRT = pmrem.fromScene(envScene, 0.0, 1, 5000);
     scene.environment = envRT.texture;
@@ -178,12 +187,14 @@ export function createSky(renderer, scene) {
     get envTexture() {
       return envRT ? envRT.texture : null;
     },
+    get sunIntensity() { return uniforms.uSunIntensity.value; },
+    hdrSupported,
     dispose() {
       geo.dispose();
       matDisplay.dispose();
       matEnv.dispose();
       envRT?.dispose();
-      pmrem.dispose();
+      pmrem?.dispose();
     },
   };
 }

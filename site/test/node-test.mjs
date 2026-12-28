@@ -1,22 +1,10 @@
 // Node unit tests for VALEMOOR's pure-JS world modules (no WebGL needed).
-// Run: node site/test/node-test.mjs   (bootstraps node_modules/three → vendor)
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+// Run: node site/test/node-test.mjs  (Node 20+; uses the vendored three.js)
+import { register } from "node:module";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const site = path.resolve(here, "..");
-const repo = path.resolve(site, "..");
-
-// Make the bare specifier "three" resolve to the vendored build.
-const nmDir = path.join(repo, "node_modules");
-const nmThree = path.join(nmDir, "three");
-if (!fs.existsSync(nmThree)) {
-  fs.mkdirSync(nmDir, { recursive: true });
-  const target = path.relative(nmDir, path.join(site, "vendor", "three"));
-  fs.symlinkSync(target, nmThree, "dir");
-}
-
+// Use the same test-only bare-specifier resolver as the boot harness, without
+// creating node_modules or depending on symlink permissions.
+register("./boot-hooks.mjs", import.meta.url);
 const THREE = await import("three");
 const terrain = await import("../src/world/terrain.js");
 const roads = await import("../src/world/roads.js");
@@ -151,9 +139,18 @@ console.log("\n[3] chunk streaming");
 console.log("\n[4] props");
 {
   const scene = new THREE.Scene();
-  const props = propsMod.createProps({ scene, tier: "low" });
+  const props = propsMod.createProps({ scene, tier: "low", roads: road });
   ok(props.counts.trees > 200, `trees ${props.counts.trees} > 200`);
   ok(props.counts.rocks > 50, `rocks ${props.counts.rocks} > 50`);
+  ok(props.counts.roadside > 50, `roadside groves ${props.counts.roadside} > 50`);
+  const roadsideMatrix = new THREE.Matrix4();
+  let vergeClear = true;
+  for (let i = 0; i < props.counts.roadside; i++) {
+    props.meshes[0].getMatrixAt(i, roadsideMatrix);
+    const x = roadsideMatrix.elements[12], z = roadsideMatrix.elements[14];
+    if (terrain.roadInfluenceAt(x, z) > 0.2) vergeClear = false;
+  }
+  ok(vergeClear, "roadside groves stay clear of the driving verge");
   let finite = true;
   for (const m of props.meshes) {
     const arr = m.instanceMatrix.array;
@@ -167,6 +164,8 @@ await (await import("./vehicle-section.mjs")).runVehicleSection({ ok, THREE, ter
 await (await import("./m5-section.mjs")).runM5Section({ ok, THREE, road });
 
 await (await import("./m7-section.mjs")).runM7Section({ ok });
+
+(await import("./graphics-section.mjs")).runGraphicsSection({ ok, THREE, road, chunksMod });
 
 console.log(`\n${fail === 0 ? "ALL PASS" : "FAILURES"}: ${pass} passed, ${fail} failed\n`);
 process.exit(fail === 0 ? 0 : 1);

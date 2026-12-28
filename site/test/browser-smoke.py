@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Optional real-WebGL integration test; requires Python Playwright + Chromium.
+
+Run from the repository root:
+  python3 -m pip install playwright
+  python3 -m playwright install chromium
+  python3 site/test/browser-smoke.py --extended
+
+The default uses Chromium's SwiftShader so it also runs without a GPU. Pass
+--hardware to request the normal GPU path. This serves only local game files.
+"""
+import argparse
+import http.server
+import json
+import math
+import threading
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+SITE = Path(__file__).resolve().parents[1]
+BLOOM, POST, WET, GRADE = 1, 2, 4, 8
+MATERIALS, AO, REFLECTION, SSS = 16, 32, 64, 128
+PARTICLES, VOLUMETRIC, MOTION, SOFT_SHADOWS = 256, 512, 1024, 2048
+ALL_FX = 4095
+NEEDS_POST = BLOOM | POST | GRADE | AO | VOLUMETRIC | MOTION
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(SITE), **kwargs)
+
+    def log_message(self, *_args):
+        pass
+
+
+def check(condition, label):
+    if not condition:
+        raise AssertionError(label)
+    print("PASS", label, flush=True)
+
+
+def create_page(browser, base, tier, mask, *, no_float=False, size=(480, 270)):
+    context = browser.new_context(viewport={"width": size[0], "height": size[1]}, device_scale_factor=1)
+    page = context.new_page()
+    errors = []
+    if no_float:
+        page.add_init_script("""(() => {
+          const original = WebGL2RenderingContext.prototype.getExtension;
+          WebGL2RenderingContext.prototype.getExtension = function(name) {
+            return name === 'EXT_color_buffer_float' ? null : original.call(this, name);
+          };
+        })();""")
+
+    def console(message):
+        if message.type == "error" or (message.type == "warning" and
+                                       ("shader disabled:" in message.text or "post FX unavailable:" in message.text)):
+            errors.append(f"{message.type}: {message.text}")
+
+    page.on("console", console)
+    page.on("pageerror", lambda error: errors.append(f"page: {error}"))
+    page.goto(f"{base}/?q={tier}&fx={mask}&audio=0&auto=0&traffic=0", wait_until="domcontentloaded")
+    page.wait_for_function("window.__game && document.querySelector('#loading').classList.contains('hidden')", timeout=180000)
+    if mask & NEEDS_POST:
+        page.wait_for_function("window.__game?.post", timeout=180000)
+    page.evaluate("() => { window.__game.loop.stop(); window.__game.step(2); }")
+    return context, page, errors
+
+
+def inspect_page(page):
+    return page.evaluate("""() => {
+      const g = window.__game, gl = g.renderer.getContext(), road = g.scene.getObjectByName('road');
+      return {
+        tier: g.tier, mask: g.fxBits, glError: gl.getError(), floatTargets: g.sky.hdrSupported,
+        env: !!g.sky.envTexture, shadow: g.renderer.shadowMap.type,
+        maps: !!(road.material.map && road.material.normalMap && road.material.roughnessMap && g.graphics.terrainMaps),
+        wet: road.material.roughness < 0.4, reflection: !!g.graphics.reflection,
+        scattering: !!g.props.meshes[1].material.userData.scattering,
+        particles: !!g.graphics.particles, post: g.post?.info || null,
+        depth: !!g.post?.screen?.pass.uniforms.tDepth.value,
+      };
+    }""")
+
+
+def check_mask(state, tier, mask, *, no_float=False):
+    prefix = f"{tier} mask {mask}"
+    check(state["tier"] == tier and state["mask"] == mask and state["glError"] == 0, prefix + ": boot + WebGL")
+    check(state["maps"] == bool(mask & MATERIALS) and state["wet"] == bool(mask & WET), prefix + ": materials")
+    check(state["reflection"] == bool(mask & REFLECTION), prefix + ": reflection switch")
+    check(state["scattering"] == bool(mask & SSS) and state["particles"] == bool(mask & PARTICLES), prefix + ": foliage / particles")
+    check(bool(state["post"]) == bool(mask & NEEDS_POST), prefix + ": composer switch")
+    if state["post"]:
+        for bit, key in [(BLOOM, "bloom"), (GRADE, "grade"), (AO, "ao"), (VOLUMETRIC, "volumetric"), (MOTION, "motion")]:
+            check(state["post"][key] == bool(mask & bit), prefix + f": {key} switch")
+        check(state["post"]["samples"] == (0 if tier == "low" else 4), prefix + ": MSAA selection")
+        check(state["post"]["hdr"] == (not no_float), prefix + ": HDR target selection")
+        if mask & (AO | VOLUMETRIC | MOTION):
+            check(state["depth"], prefix + ": scene depth bound")
+    check(state["floatTargets"] == (not no_float) and state["env"] == (not no_float), prefix + ": environment fallback")
+    expected_shadow = 3 if mask & SOFT_SHADOWS and not no_float else 1
+    check(state["shadow"] == expected_shadow, prefix + ": shadow fallback")
+
+
+# Toggle each effect on one stationary frame and read the actual GL framebuffer.
+# A backlit probe sphere makes the foliage-transmission test deterministic.
+PIXEL_TEST = """async () => {
+  const T = await import('three'), g = window.__game, gl = g.renderer.getContext();
+  const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, u = g.post.screen.pass.uniforms;
+  const pos = g.camera.position.clone(), quat = g.camera.quaternion.clone();
+  const shot = () => {
+    g.post.render(() => g.graphics.renderReflection(g.car));
+    const a = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a);
+    return a;
+  };
+  const diff = (a, b) => {
+    let pixels = 0, sum = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      const d = Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+      if (d > 2) pixels++;
+      sum += d;
+    }
+    return { pixels, mean: sum / (w * h * 3) };
+  };
+  u.uRays.value = u.uMotion.value = u.uAo.value = 0;
+  const noAo = shot(); u.uAo.value = 1; const ao = diff(noAo, shot());
+  u.uAo.value = 0;
+  const r = g.graphics.reflection.uniforms;
+  r.uRoadReflectionStrength.value = 0; const noReflection = shot();
+  r.uRoadReflectionStrength.value = 0.28; const reflection = diff(noReflection, shot());
+  const road = g.scene.getObjectByName('road').material;
+  road.normalScale.set(0, 0); const noNormal = shot();
+  road.normalScale.set(0.28, 0.28); const normal = diff(noNormal, shot());
+  g.camera.position.copy(pos); g.camera.lookAt(pos.clone().addScaledVector(g.sky.sunDir, 300));
+  u.uRays.value = 0; const noRays = shot(); const sunVisibility = u.uSunVisibility.value;
+  u.uRays.value = 1; const rays = diff(noRays, shot());
+  g.camera.position.copy(pos); g.camera.quaternion.copy(quat);
+  u.uRays.value = 0; u.uMotion.value = 0; shot();
+  g.camera.position.x += 0.9; u.uMotion.value = 1; const blur = shot();
+  g.camera.position.copy(pos); g.camera.quaternion.copy(quat); u.uMotion.value = 0; shot();
+  g.camera.position.x += 0.9; const motion = diff(blur, shot());
+  const leaf = g.props.meshes[1].material;
+  const probe = new T.Mesh(new T.SphereGeometry(1.8, 32, 16), leaf);
+  probe.position.set(g.car.x, g.car.y + 8, g.car.z); g.scene.add(probe);
+  g.camera.position.copy(probe.position).addScaledVector(g.sky.sunDir, -7); g.camera.lookAt(probe.position);
+  leaf.userData.scattering.uScatterStrength.value = 0; const noSss = shot();
+  leaf.userData.scattering.uScatterStrength.value = 0.32; const sss = diff(noSss, shot());
+  g.scene.remove(probe); probe.geometry.dispose();
+  // PMREM is a floating-point cubemap in the vendored three.js. Read all faces
+  // to verify that the procedural sun really survives the bake above 1.0.
+  const tex = g.sky.envTexture, texGL = g.renderer.properties.get(tex).__webglTexture;
+  const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING), fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  const ew = tex.image[0].width, eh = tex.image[0].height;
+  let maxHdr = 0, complete = true, readErrors = 0;
+  for (let face = 0; face < 6; face++) {
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, texGL, 0);
+    complete = complete && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    const p = new Float32Array(ew * eh * 4);
+    gl.readPixels(0, 0, ew, eh, gl.RGBA, gl.FLOAT, p);
+    readErrors += gl.getError();
+    for (let i = 0; i < p.length; i += 4) maxHdr = Math.max(maxHdr, p[i], p[i + 1], p[i + 2]);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, previous); gl.deleteFramebuffer(fb);
+  g.camera.position.copy(pos); g.camera.quaternion.copy(quat);
+  u.uAo.value = u.uRays.value = u.uMotion.value = 1;
+  return { ao, reflection, normal, rays, sunVisibility, motion, sss, maxHdr, complete, readErrors, glError: gl.getError() };
+}"""
+
+
+def test_pixels(page):
+    result = page.evaluate(PIXEL_TEST)
+    for effect in ["ao", "reflection", "normal", "rays", "motion", "sss"]:
+        check(result[effect]["pixels"] > 100 and result[effect]["mean"] > 0.01,
+              f"{effect} changes rendered pixels ({result[effect]['pixels']})")
+    check(result["sunVisibility"] > 0.9, "sun shafts respond to view direction")
+    check(result["complete"] and result["readErrors"] == 0 and result["glError"] == 0, "HDR cubemap framebuffer is complete")
+    check(math.isfinite(result["maxHdr"]) and result["maxHdr"] > 1.0, f"baked sky retains HDR radiance ({result['maxHdr']:.2f})")
+    return result
+
+
+def test_drive_and_resize(page):
+    driven = page.evaluate("""() => {
+      const g = window.__game, x = g.car.x, z = g.car.z;
+      g.input.simulate('KeyW', true); g.tick(180); g.input.simulate('KeyW', false); g.step(1);
+      return {distance: Math.hypot(g.car.x - x, g.car.z - z), speed: g.car.speed,
+        particles: g.graphics.particles.active, gl: g.renderer.getContext().getError()};
+    }""")
+    check(driven["distance"] > 2 and driven["speed"] > 2, "keyboard driving advances the car")
+    check(driven["particles"] > 0 and driven["gl"] == 0, "driving emits visible-pipeline tyre particles")
+    page.set_viewport_size({"width": 360, "height": 240})
+    page.wait_for_function("Math.abs(window.__game.camera.aspect - 1.5) < 0.001", timeout=30000)
+    resized = page.evaluate("""() => {
+      const g = window.__game; g.step(1);
+      const u = g.post.screen.pass.uniforms.uResolution.value, r = g.graphics.reflection.target;
+      return {aspect: g.camera.aspect, screen: [u.x, u.y], reflection: [r.width, r.height], gl: g.renderer.getContext().getError()};
+    }""")
+    check(abs(resized["aspect"] - 1.5) < 0.001 and resized["screen"] == [360, 240], "camera and post FX resize")
+    check(resized["reflection"] == [360, 240] and resized["gl"] == 0, "planar reflection resizes")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--extended", action="store_true", help="also exercise every individual feature mask")
+    parser.add_argument("--hardware", action="store_true", help="use Chromium's normal GPU selection rather than SwiftShader")
+    args = parser.parse_args()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with sync_playwright() as p:
+            chromium_args = ["--disable-dev-shm-usage"]
+            if not args.hardware:
+                chromium_args += ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+            browser = p.chromium.launch(headless=True, args=chromium_args)
+            try:
+                for tier, mask, no_float in [("low", ALL_FX, False), ("mid", ALL_FX, False),
+                                              ("low", 0, False), ("low", ALL_FX, True)]:
+                    context, page, errors = create_page(browser, base, tier, mask, no_float=no_float)
+                    state = inspect_page(page)
+                    check_mask(state, tier, mask, no_float=no_float)
+                    if tier == "low" and mask == ALL_FX and not no_float:
+                        test_pixels(page)
+                        test_drive_and_resize(page)
+                    if tier == "mid" and mask == ALL_FX:
+                        result = page.evaluate(PIXEL_TEST)
+                        check(result["ao"]["pixels"] > 100 and result["glError"] == 0, "AO reads depth from the 4x-MSAA target")
+                    check(not errors, f"{tier} mask {mask}: no console/page errors: {errors[:2]}")
+                    context.close()
+                if args.extended:
+                    for mask in [BLOOM, POST, WET, GRADE, MATERIALS, AO, REFLECTION, SSS, PARTICLES, VOLUMETRIC, MOTION, SOFT_SHADOWS]:
+                        context, page, errors = create_page(browser, base, "low", mask, size=(320, 180))
+                        check_mask(inspect_page(page), "low", mask)
+                        check(not errors, f"mask {mask}: no console/page errors: {errors[:2]}")
+                        context.close()
+                page = browser.new_page(viewport={"width": 320, "height": 180})
+                for tier in ["low", "mid", "high"]:
+                    page.goto(f"{base}/selftest.html?q={tier}&fx=4095&audio=0", wait_until="domcontentloaded")
+                    page.wait_for_function("window.__SELFTEST_RESULT__", timeout=180000)
+                    result = page.evaluate("window.__SELFTEST_RESULT__")
+                    check(result["pass"], f"{tier} browser selftest: " + json.dumps([r for r in result["results"] if not r["pass"]]))
+                page.close()
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+    print("\nBROWSER SMOKE: ALL PASS", flush=True)
+
+
+if __name__ == "__main__":
+    main()

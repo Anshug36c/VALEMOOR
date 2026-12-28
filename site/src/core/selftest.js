@@ -4,11 +4,15 @@
 import { buildHeightfield, heightHash, isReady } from "../world/terrain.js";
 import { vehicleChecks } from "./selftest-vehicle.js";
 import { m5Checks } from "./selftest-m5.js";
+import { FX, NEEDS_COMPOSER } from "../render/fx.js";
+import { PCFShadowMap, VSMShadowMap } from "three";
 
+// Quality-first budgets count the reflection, shadow and post passes too.
+// They supersede the original single-pass limits; see README and PROGRESS.
 const BUDGET = {
-  high: { draws: 320, tris: 1.2e6 },
-  mid: { draws: 220, tris: 5.0e5 },
-  low: { draws: 120, tris: 1.8e5 },
+  high: { draws: 400, tris: 1.8e6 },
+  mid: { draws: 250, tris: 7.5e5 },
+  low: { draws: 200, tris: 6.0e5 },
 };
 
 function assert(cond, msg) {
@@ -81,10 +85,37 @@ export async function runSelfTests(g) {
     const d = window.__diag();
     assert(d.materials <= 40, "materials " + d.materials);
     assert(d.textures <= 40, "textures " + d.textures);
-    // spec says ≤14; shadow depth programs add one per casting material, so
-    // the enforced ceiling is 18 — deviation documented in PROGRESS.md
-    assert(d.programs <= 18, "programs " + d.programs + " (spec 14, +shadow depth)");
-    return `mat ${d.materials}/40, tex ${d.textures}/40, progs ${d.programs}/18 (spec 14)`;
+    // VSM, reflection, bloom and screen FX add programs to the original cap.
+    assert(d.programs <= 40, "programs " + d.programs + " > 40");
+    return `mat ${d.materials}/40, tex ${d.textures}/40, progs ${d.programs}/40`;
+  });
+
+  t("graphics", "requested graphics effects are attached", () => {
+    const bits = g.fxBits;
+    const road = g.scene.getObjectByName("road");
+    assert(road, "road mesh missing");
+    if (bits & FX.MATERIALS) {
+      assert(road.material.map && road.material.normalMap && road.material.roughnessMap, "road surface maps missing");
+      assert(g.graphics.terrainMaps?.normal, "terrain normal map missing");
+    }
+    if (bits & FX.REFLECTION) assert(g.graphics.reflection, "road reflection missing");
+    if (bits & FX.PARTICLES) assert(g.graphics.particles, "tyre particles missing");
+    if (bits & FX.SSS) assert(g.props.meshes[1].material.userData.scattering, "foliage transmission missing");
+    if (bits & NEEDS_COMPOSER) assert(g.post, "post-processing did not load");
+    for (const [flag, key] of [[FX.BLOOM, "bloom"], [FX.GRADE, "grade"], [FX.AO, "ao"],
+      [FX.VOLUMETRIC, "volumetric"], [FX.MOTION, "motion"]]) {
+      if (bits & flag) assert(g.post?.info[key], `${key} pass unavailable`);
+    }
+    if (bits & (FX.AO | FX.VOLUMETRIC | FX.MOTION)) {
+      assert(g.post?.screen?.pass.uniforms.tDepth.value, "scene depth missing");
+    }
+    const floatTargets = !!g.renderer.getContext().getExtension("EXT_color_buffer_float");
+    const expectedShadow = (bits & FX.SOFT_SHADOWS) && floatTargets ? VSMShadowMap : PCFShadowMap;
+    assert(g.renderer.shadowMap.type === expectedShadow, "unexpected shadow fallback");
+    assert(g.sky.sunIntensity > 1, "procedural sky radiance missing");
+    if (floatTargets) assert(g.sky.envTexture, "HDR sky environment missing");
+    else assert(!g.sky.hdrSupported && !g.sky.envTexture, "unsupported HDR framebuffer was not avoided");
+    return `mask ${bits}, ${g.post ? "composer ready" : "direct render"}`;
   });
 
   // t6 — chunk streaming stays bounded across 20 teleports
@@ -177,9 +208,13 @@ export async function runSelfTests(g) {
   }
 
   // ---- sky sanity (extra, not in the numbered list) -----------------------
-  t("sky", "environment map baked", () => {
-    assert(g.sky.envTexture, "envTexture null");
-    return "pmrem ok";
+  t("sky", "procedural sky and environment fallback", () => {
+    if (g.sky.hdrSupported) {
+      assert(g.sky.envTexture, "HDR environment texture missing");
+      return "HDR PMREM ok";
+    }
+    assert(!g.sky.envTexture, "unsupported HDR environment was not disabled");
+    return "visible sky + direct-light fallback (no float framebuffer)";
   });
 
   const pass = results.every((r) => r.pass);

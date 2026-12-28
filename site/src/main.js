@@ -1,5 +1,4 @@
-// VALEMOOR entry point: boot sequence, scene wiring, main loop.
-// M5: traffic, HUD, menu/garage, economy, touch. M6: post FX (?fx=, lazy). M7: rotation, grade.
+// VALEMOOR entry point: boot sequence, quality-first graphics, and main loop.
 import * as THREE from "three";
 import { createLoop } from "./core/loop.js";
 import { createInput } from "./core/input.js";
@@ -9,6 +8,7 @@ import { createEconomy } from "./core/economy.js";
 import { detectTier, createRenderer } from "./render/renderer.js";
 import { createSky } from "./render/sky.js";
 import { createShadows } from "./render/shadows.js";
+import { createGraphics } from "./render/enhancements.js";
 import { initTerrain, heightAt, getTerrainSeed } from "./world/terrain.js";
 import { createChunks } from "./world/chunks.js";
 import { buildRoads } from "./world/roads.js";
@@ -25,7 +25,7 @@ import { createMenu } from "./ui/menu.js";
 import { createTouch } from "./ui/touch.js";
 import { runSelfTests } from "./core/selftest.js";
 
-const BUILD = "m8.0";
+const BUILD = "m9.0";
 const SEED = 20261224;
 const TRAFFIC_BY_TIER = { high: 10, mid: 7, low: 4 };
 
@@ -61,8 +61,9 @@ async function boot() {
   }
 
   const tier = detectTier();
+  const fxBits = parseFx(location.search);
   stage(`Renderer [${tier}]…`, 14);
-  const { renderer } = createRenderer(document.getElementById("view"), tier);
+  const { renderer } = createRenderer(document.getElementById("view"), tier, { softShadows: !!(fxBits & FX.SOFT_SHADOWS) });
 
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0xcbb995, 0.00135); // sun-tinted distance haze
@@ -79,7 +80,8 @@ async function boot() {
   const sun = new THREE.DirectionalLight(0xffd9a0, 3.1);
   sun.position.copy(sky.sunDir).multiplyScalar(420);
   scene.add(sun, sun.target);
-  const shadows = createShadows(sun, sky.sunDir, tier);
+  const shadows = createShadows(sun, sky.sunDir, tier, { soft: renderer.shadowMap.type === THREE.VSMShadowMap });
+  const graphics = createGraphics({ renderer, scene, camera, tier, bits: fxBits, seed: SEED });
 
   stage("Building terrain…", 40);
   initTerrain(SEED);
@@ -88,19 +90,23 @@ async function boot() {
   const roads = buildRoads(SEED);
 
   stage("Growing forests…", 68);
-  const props = createProps({ scene, tier });
+  const props = createProps({ scene, tier, roads, scattering: !!(fxBits & FX.SSS), sunDir: sky.sunDir });
 
   stage("Streaming world…", 80);
   const terrainMat = new THREE.MeshStandardMaterial({
     vertexColors: true, roughness: 0.96, metalness: 0, envMapIntensity: 0.35,
+    map: graphics.terrainMaps?.color || null,
+    normalMap: graphics.terrainMaps?.normal || null,
+    roughnessMap: graphics.terrainMaps?.roughness || null,
   });
+  terrainMat.normalScale.set(0.65, 0.65);
   const chunks = createChunks({ scene, material: terrainMat, tier, seed: SEED });
 
-  const fxBits = parseFx(location.search, tier);
-  addRoadMeshes(scene, roads, { wet: !!(fxBits & FX.WET) });
+  const roadMeshes = addRoadMeshes(scene, roads, { wet: !!(fxBits & FX.WET), maps: graphics.asphaltMaps });
+  graphics.attachRoad(roadMeshes.road);
 
   // ---- economy, player car, traffic (M4–M5) -------------------------------
-  stage("Assembling vehicle…", 74);
+  stage("Assembling vehicle…", 86);
   const economy = createEconomy();
   const driver = createDriver({
     scene, roads, heightAt, economy,
@@ -165,7 +171,7 @@ async function boot() {
   diag.set("seed", getTerrainSeed());
   diag.set("vehicles", 1 + traffic.count);
   diag.set("flags", {
-    cam: camState.mode, q: params.get("q") || "auto", fx: fxBits,
+    cam: camState.mode, q: params.get("q") || "high", fx: fxBits,
     auto: params.get("auto") !== "0" ? "on" : "off",
   });
 
@@ -192,6 +198,7 @@ async function boot() {
     const human = a.throttle > 0 || a.brake > 0 || a.steer !== 0 || a.handbrake > 0;
     const drive = driver.step(dt, a, human, camState.mode);
     const car = driver.car;
+    graphics.update(dt, car);
     const humanDriving = human && camState.mode === "drive";
 
     reportTraffic(traffic.update(dt, car, humanDriving), humanDriving, economy, hud);
@@ -217,6 +224,7 @@ async function boot() {
     }
   }
 
+  function renderReflection() { graphics.renderReflection(driver.car); }
   function render(alpha) {
     // critically-damped style smoothing between fixed updates
     alphaPos.copy(prevPos).lerp(camState.pos, alpha);
@@ -227,7 +235,8 @@ async function boot() {
 
     diag.frame(performance.now() - tFrame);
     tFrame = performance.now();
-    post ? post.render() : renderer.render(scene, camera);
+    if (post) post.render(renderReflection);
+    else { renderReflection(); renderer.render(scene, camera); }
     diag.set("chunks", chunks.stats());
     const car = driver.car;
     diag.set("player", { x: car.x, y: car.y, z: car.z, kmh: car.kmh, gear: car.gear });
@@ -254,15 +263,16 @@ async function boot() {
   stage("Ready", 100);
   document.getElementById("loading")?.classList.add("hidden");
   loop.start();
-  if (fxBits & NEEDS_COMPOSER) {
-    createPost({ renderer, scene, camera, tier, bits: fxBits })
-      .then((p) => { post = p; diag.set("fx", { bits: fxBits, ...p.info }); }, (err) => console.warn("post FX unavailable:", err));
-  }
+  const postReady = fxBits & NEEDS_COMPOSER
+    ? createPost({ renderer, scene, camera, tier, bits: fxBits, sunDir: sky.sunDir, sunColor: sky.sunColor })
+      .then((p) => { post = p; diag.set("fx", { bits: fxBits, ...p.info }); return p; },
+        (err) => { console.warn("post FX unavailable:", err); return null; })
+    : Promise.resolve(null);
 
   // expose hooks for the self-test and console debugging
   window.__game = {
     BUILD, tier, scene, camera, renderer, loop, chunks, roads, props,
-    sky, input, diag, camState, sound, economy, traffic, hud, menu, touch, fxBits,
+    sky, input, diag, camState, sound, economy, traffic, hud, menu, touch, fxBits, graphics,
     get post() { return post; },
     get driver() { return driver; },
     get car() { return driver.car; },
@@ -289,6 +299,8 @@ async function boot() {
   };
 
   if (window.__SELFTEST__) {
+    // Include the lazy-loaded composer in browser diagnostics and resource counts.
+    await postReady;
     const report = await runSelfTests(window.__game);
     const out = document.getElementById("out");
     if (out) out.textContent = JSON.stringify(report, null, 2);
