@@ -1,7 +1,7 @@
 {
   "name": "VALEMOOR — Open-World Driving Sandbox",
   "short_name": "VALEMOOR",
-  "description": "Original open-world 3D driving sandbox. All assets generated in code.",
+  "description": "Original open-world 3D driving sandbox. Procedural scenery with locally bundled CC0 scanned rocks.",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",

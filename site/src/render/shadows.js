@@ -1,11 +1,5 @@
-// Player-following, texel-snapped shadow camera (P.4 pass 3).
-//
-// Honest deviation from the spec: this is ONE tight cascade, not two.
-// three.js applies each light's shadow to that light's own contribution only,
-// so a second "shadow-only" directional light cannot darken the scene —
-// a real 2-cascade CSM needs per-material onBeforeCompile injection (M6).
-// The single 160 m extent covers everything inside the fog band anyway.
-// See PROGRESS.md / UNVERIFIED.md.
+// Shadow-map controllers: a texel-snapped single sun for fallback and
+// revision-matched cascaded maps for the high-quality path.
 import * as THREE from "three";
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -58,5 +52,85 @@ export function createShadows(sunLight, sunDir, tier, { soft = false } = {}) {
     sunLight.target.updateMatrixWorld();
   }
 
-  return { follow, extent, mapSize };
+  return { mode: "single", cascades: 1, follow, update() {}, register() {}, attach() {}, dispose() {}, extent, mapSize };
+}
+
+/**
+ * Real camera-frustum cascades using the revision-matched three.js CSM addon.
+ * Every lit material must be registered: the cascades are one sun, not three
+ * independent lights. Existing wind/splat/paint hooks are deliberately chained.
+ */
+export function createCascadedShadows({ scene, camera, sunLight, sunDir, tier = "high", soft = false, CSM }) {
+  if (!scene || !camera || !CSM) throw new Error("CSM requires a scene, camera and addon");
+  const cascades = tier === "high" ? 3 : 2;
+  const mapSize = tier === "high" ? 2048 : tier === "mid" ? 1536 : 1024;
+  const csm = new CSM({
+    camera, parent: scene, cascades, maxFar: tier === "high" ? 500 : tier === "mid" ? 350 : 240,
+    mode: "practical", shadowMapSize: mapSize, shadowBias: -0.00035,
+    lightDirection: sunDir.clone().negate().normalize(), lightIntensity: sunLight.intensity,
+    lightNear: 1, lightFar: 1100, lightMargin: 300,
+  });
+  csm.fade = true;
+  csm.updateFrustums();
+  for (const light of csm.lights) {
+    light.color.copy(sunLight.color);
+    light.shadow.normalBias = 0.035;
+    light.shadow.radius = soft ? 3.2 : 1.6;
+    light.shadow.blurSamples = soft ? 12 : 8;
+  }
+  const originalVisible = sunLight.visible, originalCast = sunLight.castShadow;
+  sunLight.visible = false;
+  sunLight.castShadow = false;
+  const saved = new Map();
+  let disposed = false, projectionKey = "";
+
+  function attach(material) {
+    if (!material || saved.has(material) || disposed) return;
+    if (!(material.isMeshStandardMaterial || material.isMeshLambertMaterial || material.isMeshPhongMaterial || material.isMeshToonMaterial)) return;
+    const previous = material.onBeforeCompile, previousKey = material.customProgramCacheKey;
+    csm.setupMaterial(material); // addon overwrites the hook; compose rather than losing it
+    const cascadeCompile = material.onBeforeCompile;
+    const onDispose = () => { csm.shaders.delete(material); saved.delete(material); };
+    material.addEventListener("dispose", onDispose);
+    saved.set(material, { previous, previousKey, onDispose });
+    material.onBeforeCompile = (shader, renderer) => {
+      previous.call(material, shader, renderer);
+      cascadeCompile.call(material, shader, renderer);
+    };
+    material.customProgramCacheKey = () => `${previousKey.call(material)}|valemoor-csm-${cascades}`;
+    material.needsUpdate = true;
+  }
+  function register(root) {
+    root.traverse((o) => {
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach(attach);
+    });
+  }
+  function resize() { if (!disposed) csm.updateFrustums(); }
+  if (typeof window !== "undefined") window.addEventListener("resize", resize);
+  return {
+    mode: "csm", cascades, mapSize, csm, attach, register, resize,
+    follow() {}, // the cascades follow the camera, not the vehicle
+    update() {
+      const key = [camera.fov, camera.aspect, camera.near, camera.far, camera.zoom].join(",");
+      if (key !== projectionKey) { projectionKey = key; csm.updateFrustums(); }
+      csm.lightDirection.copy(sunDir).negate().normalize();
+      camera.updateMatrixWorld(); csm.update();
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (typeof window !== "undefined") window.removeEventListener("resize", resize);
+      csm.remove(); csm.dispose();
+      for (const [material, old] of saved) {
+        material.removeEventListener("dispose", old.onDispose);
+        material.onBeforeCompile = old.previous;
+        material.customProgramCacheKey = old.previousKey;
+        material.needsUpdate = true;
+      }
+      saved.clear();
+      for (const light of csm.lights) light.shadow.dispose();
+      sunLight.visible = originalVisible; sunLight.castShadow = originalCast;
+    },
+  };
 }

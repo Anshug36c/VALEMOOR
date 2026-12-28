@@ -4,7 +4,7 @@ An original open-world 3D driving sandbox for the browser, built with JavaScript
 
 [Play VALEMOOR](https://anshug36c.github.io/VALEMOOR/) · [Graphics settings and controls](site/README.md)
 
-The world uses seeded Perlin terrain, spline roads, terrain-following wheel suspension, splat-mapped surfaces, a procedural lake, Poisson-spaced vegetation, wind, volumetric clouds, atmospheric scattering and terrain chunk streaming. The quality-first renderer also includes HDR sky lighting, soft shadows, road reflections, particles and screen-space effects. For a lighter configuration, open the game with `?q=low&fx=0`.
+The world uses seeded Perlin terrain, spline roads, lofted vehicles, a racing-line autopilot, wheel suspension, a procedural lake, instanced vegetation and terrain streaming. The quality-first renderer includes a procedural HDR sky, cascaded shadows, real-time road and car reflections, clearcoat flakes, parallax-mapped asphalt, volumetric smoke and per-object motion blur. Optional CC0 scanned rocks are bundled locally; see [asset credits](site/assets/photoscans/README.md). These effects use real-time approximations and can be demanding. For a lighter configuration, open the game with `?q=low&fx=0`.
 
 ## Run locally
 

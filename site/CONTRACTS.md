@@ -7,7 +7,7 @@ Flags (URL query): `?q=low|mid|high|auto` tier override (default high; auto uses
 camera mode (`drive`|`free`; legacy `cinematic` = `drive`) · `?stats=1` HUD ·
 `?auto=0` disables attract autopilot · `?audio=0` mutes engine audio ·
 `?traffic=0` no traffic · `?touch=1|0` force touch controls on/off ·
-`?fx=N` graphics bitmask (0–4095; default 4095 on all tiers). Bits: 1 bloom, 2 composer, 4 wet road, 8 grade, 16 generated surface maps, 32 AO, 64 reflection, 128 foliage transmission, 256 particles, 512 sun shafts, 1024 camera-motion blur, 2048 soft shadows. Bloom, grade, AO, shafts and motion imply the composer.
+`?fx=N` graphics bitmask (0–4095; default 4095 on all tiers). Bits: 1 bloom, 2 composer, 4 wet road, 8 grade, 16 canvas surface maps/POM/paint flakes/photoscan, 32 AO, 64 road and car reflections, 128 foliage transmission, 256 particles/volume smoke, 512 sun shafts/heat haze, 1024 camera and object motion blur, 2048 cascaded soft shadows. Bloom, grade, AO, shafts and motion imply the composer.
 
 ## src/core/loop.js
 ```js
@@ -96,7 +96,7 @@ aero + rolling drag, steering authority ∝ 1/(1+0.01·v²).
 ```js
 buildBodyGeometry(profile, lod)     // lod 0|1|2 → BufferGeometry, groups [paint, glass]
 buildWheelGeometry(radius, lod)     // { tire, rim }
-buildCar(profile) → { group, lod: THREE.LOD (3 levels), wheels: Group[4], wheelMeshes, materials }
+buildCar(profile, { paintEffects=true }?) → { group, lod: THREE.LOD (3 levels), wheels: Group[4], wheelMeshes, materials }
 syncCarMesh(car, assembly)          // transform, wheel spin/steer and suspension offsets
 ```
 Mesh convention: local +Z = forward, local +X = car's LEFT. Tri caps per LOD:
@@ -104,15 +104,14 @@ Mesh convention: local +Z = forward, local +X = car's LEFT. Tri caps per LOD:
 
 ## src/vehicle/attract.js
 ```js
+buildRacingLine(centreline, { halfWidth=4.2, margin=1.6, iterations=140 }?) → { x, z, offsets, limit }
 createAttract(centreline: Vector3[]) → {
-  compute(car) → { throttle, brake, steer, handbrake, nitro, lost },
+  line, compute(car) → { throttle, brake, steer, handbrake, nitro, lost },
   noteInput(hasInput, dt) → idleSeconds, idle,
-  poseAt(i?) → { x, z, h }          // nearest centreline pose (respawn target)
+  poseAt(i?) → { x, z, h }          // nearest racing-line pose (respawn target)
 }
 ```
-Pure pursuit on the direction of travel + braking-distance speed profile
-(A_BRAKE 6 m/s², lateral 6 m/s², cap 22 m/s ≈ 80 km/h). `lost` when > 15 m off
-the network; main respawns the car on the centreline.
+The deterministic relaxed line stays within the road corridor; it is a geometric heuristic, not a globally optimal or traffic-aware racer. Pure pursuit follows the direction of travel with a braking-distance speed profile (A_BRAKE 6 m/s², lateral 6 m/s², cap 22 m/s ≈ 80 km/h). `lost` when > 15 m off the line; main respawns on the line.
 
 ## src/audio/engine.js
 ```js
@@ -147,7 +146,7 @@ Save key `valemoor.save`, version 1. Unknown ids and bad numbers are dropped.
 
 ## src/game/driver.js
 ```js
-createDriver({ scene, roads, heightAt, economy, autoOn?, profileId? }) → {
+createDriver({ scene, roads, heightAt, economy, autoOn?, profileId?, paintEffects?, onAssembly? }) → {
   car, profile, assembly, spawn:{x,z,h}, attract,
   autopilot: boolean,                 // true while the autopilot is driving
   autopilotEnabled: boolean,          // user toggle
@@ -156,7 +155,7 @@ createDriver({ scene, roads, heightAt, economy, autoOn?, profileId? }) → {
   step(dt, actions, human, camMode) → drive    // physics + mesh + economy tally
 }
 ```
-Owns the player car. Disposes geometry and materials of the previous model on swap.
+Owns the player car. Disposes geometry and materials of the previous model on swap; `onAssembly(assembly)` registers new materials/reflection after each build.
 
 ## src/vehicle/traffic.js
 ```js
@@ -250,41 +249,57 @@ The visible dome combines analytic Rayleigh/Mie scattering with a raymarched 3-D
 
 ## src/render/post.js
 ```js
-// fx.js exports FX, ALL_FX=4095, NEEDS_COMPOSER, parseFx(search) → bits; post.js re-exports them.
-createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor }) → Promise<{
-  render(beforeRender?),                     // resets renderer.info, invokes reflection, renders composer
-  resize(),                                  // also bound to window resize
-  info: { hdr, samples, bloom, grade, ao, volumetric, motion },
-  grade, screen, dispose()
+// fx.js exports FX, ALL_FX=4095, NEEDS_COMPOSER, parseFx(search); post.js re-exports them.
+createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor, getMoving?, getCar? }) → Promise<{
+  render(beforeRender?), resize(),
+  info: { hdr, samples, bloom, grade, ao, volumetric, motion, objectMotion, heatHaze },
+  grade, screen, objectMotion, dispose()
 }>
 ```
-Loads `three/addons/postprocessing/*` dynamically after the first frame. The composer uses a half-float HDR target and 4× MSAA on mid/high, with an 8-bit fallback if `EXT_color_buffer_float` is absent. The depth-aware screen pass shares the beauty pass depth and implements SSAO, sun shafts and camera-motion blur. Bloom is followed by output and colour grading. `renderer.info.autoReset` is disabled while the composer runs so diagnostics count all passes.
+Loads postprocessing addons after the first frame. HDR/4× MSAA fall back to LDR/no MSAA as appropriate. The screen pass shares beauty depth for AO, shafts, localized heat haze and camera motion; a separate velocity/depth pass supplies rigid-object motion. `getMoving()` supplies the player assembly and traffic roots; `getCar()` supplies the heat source. Teleports invalidate history. Motion does not track vertex deformation.
 
 ## src/render/shadows.js
 ```js
 createShadows(sunLight, sunDir, tier, { soft=false }?) → {
-  follow(targetVec3), extent: number, mapSize: number
+  mode: 'single', cascades: 1, follow(target), update(), register(), attach(), dispose(), extent, mapSize
+}
+createCascadedShadows({ scene, camera, sunLight, sunDir, tier, soft, CSM }) → {
+  mode: 'csm', cascades, mapSize, csm, attach(material), register(root), resize(), follow(), update(), dispose()
 }
 ```
-Texel-snapped follow camera. One cascade (deviation — see UNVERIFIED.md).
+The default quality path uses the vendored three.js r188 CSM addon: three practical frustum splits on high, two on mid/low, faded transitions and texel-snapped light transforms. `attach` composes prior `onBeforeCompile` and cache-key hooks; register every new lit material, including garage swaps and loaded assets. `update` must follow the main camera and projection change before rendering. The fallback is a single player-following shadow.
 
 ## src/render graphics enhancements
 ```js
 buildNoiseField(size=256, seed=1) → Float32Array
-createSurfaceMaps({ size=256, seed=1, anisotropy=1, kind='terrain' }) → { color, normal, roughness, dispose() }
+createSurfaceMaps({ size=256, seed=1, anisotropy=1, kind='terrain' }) → { color, normal, roughness, height, dispose() }
+applyParallax(material, heightMap, { scale=0.035 }?) → uniforms|null
+applyCarFlake(material, strength=0.65) → uniforms
 createGraphics({ renderer, scene, camera, tier, bits, seed }) → {
-  terrainMaps, asphaltMaps, splatMaps, particles, reflection, attachRoad(road), update(dt,car), renderReflection(car), dispose()
+  terrainMaps, asphaltMaps, splatMaps, particles, smoke, carReflection, reflection,
+  attachRoad(road), attachVehicle(assembly), update(dt,car), renderReflection(car), dispose()
 }
 createRoadReflection({ renderer, scene, camera, road, tier }) → { render(car), resize(), target, uniforms, dispose() }
+createCarReflection({ renderer, scene, tier }) → { target, attach(assembly), render(car,now?), cycles, face, dispose() }
 createParticles({ scene, tier, seed }) → { points, update(dt,car), resize(height,dpr), capacity, active, dispose() }
+createSmoke({ scene, tier, seed }) → { mesh, material, capacity, update(dt,car), active, dispose() }
+createObjectMotion({ renderer, camera, getMoving }) → { target, material, render(), finish(), resize(width,height,dpr), meshCount, hasHistory, dispose() }
 addFoliageScattering(material, sunDirection, strength?) → uniforms
 createSplatMaps({ size=128, seed=1, anisotropy=1 }) → { grass, soil, rock, snow, dispose() }
 applySplatMapping(material, maps) → uniforms
 createWind({ strength=0.38, direction=[0.86,0.51] }?) → { uniforms, attach(material), update(dt) }
 createWater({ scene, renderer, lakes, sky }) → { meshes, lakes, mode, uniforms, update(dt,cameraPosition), dispose() }
-createScreenController({ ShaderPass, camera, sunDir, sunColor, bits }) → { pass, prepare(), finish(), resize(width,height,dpr) }
+createScreenController({ ShaderPass, camera, sunDir, sunColor, bits }) → { pass, prepare(car?), finish(), resize(width,height,dpr), setObjectMotion(motion) }
 ```
-Implemented in `surface-maps.js`, `enhancements.js`, `reflection.js`, `particles.js`, `scattering.js`, `splat.js`, `wind.js`, `water.js` and `screen-fx.js`. Splatting blends four generated colour textures by vertex masks (effect bit 16); wind shares a clock and vertex deformation with the foliage shadow depth pass. Water uses a sky/sun approximation rather than a scene reflection, and falls back to a standard material if its shader fails. Screen effects and foliage transmission are approximations; the road reflection is local to a horizontal plane near the car.
+Surface maps use `CanvasTexture` when a 2-D canvas is available, otherwise `DataTexture`. POM ray-marches height and changes UV shading only. The cube probe captures one face/frame before refreshing the car's environment map. Smoke is a ray-marched spherical density impostor, not fluid. Thin-leaf transmission is applied to stylized canopy surfaces, not individual leaves. Reflection, heat haze, AO, shafts and blur have the limitations documented in UNVERIFIED.md. Splat and wind hooks compose with CSM; wind's depth material shares the same deformation clock.
+
+## src/world/photoscans.js
+```js
+createPhotoscans({ scene, roads, tier='high', shadows, seed=1 }) → {
+  ready: Promise<'ready'|'fallback'|'disposed'>, meshes, status, dispose()
+}
+```
+Loads a local, self-contained CC0 glTF asynchronously; instances two optimized boulder meshes near the route, registers lit materials with CSM, and retains procedural rocks on failure. Asset source, capture evidence, adaptation and license are in `assets/photoscans/README.md`.
 
 ## src/world/terrain.js
 ```js
@@ -348,7 +363,7 @@ Random dart candidates follow altitude, slope and forest/roadside masks; a spati
 ## src/main.js (entry)
 Boots the scene, exposes `window.__game`:
 ```js
-{ BUILD, tier, scene, camera, renderer, loop, chunks, roads, props, lakes, water, terrainMat, sky, input,
+{ BUILD, tier, scene, camera, renderer, loop, chunks, roads, props, lakes, water, terrainMat, shadows, photoscans, sky, input,
   diag, camState, sound, economy, traffic, hud, menu, touch,
   driver, car, assembly, profile, attract, spawn,      // getters follow the live driver
   fxBits, graphics, post,                              // post = composer or null until attached

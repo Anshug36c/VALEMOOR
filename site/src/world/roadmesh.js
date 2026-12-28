@@ -1,6 +1,7 @@
 // Road meshes (M3): one draw call per layer. Carriageway uses a dark asphalt,
 // markings and kerbs use polygonOffset so they never z-fight the ribbon.
 import * as THREE from "three";
+import { applyParallax } from "../render/parallax.js";
 
 // wet: darker, glossier asphalt so the sky env and the sun glint on it (M6 FX bit 4)
 export function addRoadMeshes(scene, roads, { wet = false, maps = null } = {}) {
@@ -15,6 +16,7 @@ export function addRoadMeshes(scene, roads, { wet = false, maps = null } = {}) {
     // Subtle grain reads as damp asphalt; a stronger normal looked like water.
     roadMat.normalScale.set(0.28, 0.28);
     roadMat.roughnessMap = maps.roughness;
+    applyParallax(roadMat, maps.height);
   }
   const markMat = new THREE.MeshStandardMaterial({
     color: "#e8e4d8", roughness: 0.6, metalness: 0,

@@ -40,10 +40,12 @@ def check(condition, label):
     print("PASS", label, flush=True)
 
 
-def create_page(browser, base, tier, mask, *, no_float=False, size=(480, 270)):
+def create_page(browser, base, tier, mask, *, no_float=False, missing_scan=False, size=(480, 270)):
     context = browser.new_context(viewport={"width": size[0], "height": size[1]}, device_scale_factor=1)
     page = context.new_page()
     errors = []
+    if missing_scan:
+        page.route("**/assets/photoscans/*.glb", lambda route: route.fulfill(status=404, body="test missing scan"))
     if no_float:
         page.add_init_script("""(() => {
           const original = WebGL2RenderingContext.prototype.getExtension;
@@ -80,6 +82,11 @@ def inspect_page(page):
         depth: !!g.post?.screen?.pass.uniforms.tDepth.value,
         clouds: g.sky.cloudMode, water: g.water.mode, wind: !!g.props.meshes[1].material.userData.wind,
         splat: !!g.terrainMat.userData.splat, lakes: g.lakes.length,
+        csm: g.shadows.mode === 'csm' && g.shadows.cascades >= 2,
+        parallax: !!road.material.userData.parallax,
+        paint: !!g.assembly.materials.paintMat.userData.flake,
+        smoke: !!g.graphics.smoke, cube: !!g.graphics.carReflection,
+        objectMotion: !!g.post?.objectMotion, photoscan: !!g.photoscans,
       };
     }""")
 
@@ -102,6 +109,11 @@ def check_mask(state, tier, mask, *, no_float=False):
     check(state["clouds"] == "volume" and state["water"] == "shader" and state["wind"] and state["lakes"] > 0,
           prefix + ": volumetric clouds, lake shader and wind")
     check(state["splat"] == bool(mask & MATERIALS), prefix + ": splat material switch")
+    check(state["csm"] == bool(mask & SOFT_SHADOWS), prefix + ": cascaded shadow switch")
+    check(state["parallax"] == bool(mask & MATERIALS) and state["paint"] == bool(mask & MATERIALS) and
+          state["photoscan"] == bool(mask & MATERIALS), prefix + ": advanced material / photoscan switches")
+    check(state["smoke"] == bool(mask & PARTICLES) and state["cube"] == bool(mask & REFLECTION) and
+          state["objectMotion"] == bool(mask & MOTION), prefix + ": smoke / cube / object velocity switches")
     expected_shadow = 3 if mask & SOFT_SHADOWS and not no_float else 1
     check(state["shadow"] == expected_shadow, prefix + ": shadow fallback")
 
@@ -267,6 +279,25 @@ def test_procedural_world(page):
           "procedural shaders render without WebGL errors")
 
 
+# New effects are verified in the live framebuffer, not only by shader names.
+# The controlled probes use a stationary camera for the per-object blur test.
+def test_advanced_graphics(page):
+    page.set_viewport_size({"width": 320, "height": 180})
+    page.wait_for_function("Math.abs(window.__game.camera.aspect - 16 / 9) < 0.001", timeout=30000)
+    result = page.evaluate((SITE / "test" / "advanced-webgl.js").read_text())
+    for effect in ["parallax", "flake", "csm", "smoke", "photo", "heat", "objectBlur"]:
+        min_pixels, min_mean = (25, 0.001) if effect == "flake" else (100, 0.01)
+        check(result[effect]["pixels"] > min_pixels and result[effect]["mean"] > min_mean,
+              f"{effect} changes rendered pixels ({result[effect]['pixels']})")
+    check(result["smokeActive"] > 0, "volumetric smoke emits ray-marched puffs")
+    check(result["heatVisibility"] == 1, "heat shimmer projects into the camera view")
+    check(result["velocityPixels"] > 100 and result["movingPixels"] > 100,
+          "stationary-camera object motion produces nonzero per-pixel velocity")
+    check(result["cubeCycles"] >= 1 and result["cubeAssigned"], "dynamic cube reflections reach car paint")
+    check(result["gl"] == 0, "advanced effects render without WebGL errors")
+    return result
+
+
 def test_drive_and_resize(page):
     driven = page.evaluate("""() => {
       const g = window.__game, x = g.car.x, z = g.car.z;
@@ -281,10 +312,44 @@ def test_drive_and_resize(page):
     resized = page.evaluate("""() => {
       const g = window.__game; g.step(1);
       const u = g.post.screen.pass.uniforms.uResolution.value, r = g.graphics.reflection.target;
-      return {aspect: g.camera.aspect, screen: [u.x, u.y], reflection: [r.width, r.height], gl: g.renderer.getContext().getError()};
+      const v = g.post.objectMotion.target;
+      return {aspect: g.camera.aspect, screen: [u.x, u.y], reflection: [r.width, r.height], velocity: [v.width, v.height], gl: g.renderer.getContext().getError()};
     }""")
     check(abs(resized["aspect"] - 1.5) < 0.001 and resized["screen"] == [360, 240], "camera and post FX resize")
-    check(resized["reflection"] == [360, 240] and resized["gl"] == 0, "planar reflection resizes")
+    check(resized["reflection"] == [360, 240] and resized["velocity"] == [360, 240] and resized["gl"] == 0,
+          "planar reflection and object velocity targets resize")
+
+
+def test_garage_materials(page):
+    result = page.evaluate("""async () => {
+      const g = window.__game, { FLEET } = await import('./src/vehicle/fleet.js');
+      const old = g.assembly.materials.paintMat, previous = g.profile.id;
+      const next = FLEET.find(p => p.id !== previous);
+      g.driver.setProfile(next.id); g.step(2);
+      const paint = g.assembly.materials.paintMat;
+      return {changed: g.profile.id !== previous, oldRemoved: !g.shadows.csm.shaders.has(old),
+        csm: g.shadows.csm.shaders.has(paint), flake: !!paint.userData.flake,
+        environment: paint.envMap === g.graphics.carReflection.target.texture,
+        velocityMeshes: g.post.objectMotion.meshCount, gl: g.renderer.getContext().getError()};
+    }""")
+    check(result["changed"] and result["oldRemoved"] and result["csm"] and result["flake"] and
+          result["environment"] and result["velocityMeshes"] > 0 and result["gl"] == 0,
+          "garage swaps preserve CSM, clearcoat, dynamic environment and object velocity")
+
+
+def test_missing_photoscan(browser, base):
+    context, page, errors = create_page(browser, base, "low", MATERIALS, missing_scan=True, size=(320, 180))
+    result = page.evaluate("""async () => {
+      const g = window.__game; await g.photoscans.ready; g.step(1);
+      return {status: g.photoscans.status, rocks: g.props.counts.rocks,
+        loadingHidden: document.querySelector('#loading').classList.contains('hidden'),
+        gl: g.renderer.getContext().getError()};
+    }""")
+    check(result["status"] == "fallback" and result["rocks"] > 0 and result["loadingHidden"] and result["gl"] == 0,
+          "missing photoscan falls back to procedural rocks without breaking the game")
+    unexpected = [error for error in errors if "404" not in error]
+    check(not unexpected, f"missing scan: only the expected HTTP failure: {unexpected[:2]}")
+    context.close()
 
 
 def main():
@@ -311,12 +376,15 @@ def main():
                         test_pixels(page)
                         test_drive_and_resize(page)
                         test_procedural_world(page)
+                        test_advanced_graphics(page)
+                        test_garage_materials(page)
                     if tier == "mid" and mask == ALL_FX:
                         result = page.evaluate(PIXEL_TEST)
                         check(result["ao"]["pixels"] > 100 and result["glError"] == 0, "AO reads depth from the 4x-MSAA target")
                     check(not errors, f"{tier} mask {mask}: no console/page errors: {errors[:2]}")
                     context.close()
                 if args.extended:
+                    test_missing_photoscan(browser, base)
                     for mask in [BLOOM, POST, WET, GRADE, MATERIALS, AO, REFLECTION, SSS, PARTICLES, VOLUMETRIC, MOTION, SOFT_SHADOWS]:
                         context, page, errors = create_page(browser, base, "low", mask, size=(320, 180))
                         check_mask(inspect_page(page), "low", mask)

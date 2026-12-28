@@ -1,5 +1,6 @@
 // VALEMOOR entry point: boot sequence, quality-first graphics, and main loop.
 import * as THREE from "three";
+import { CSM } from "three/addons/csm/CSM.js";
 import { createLoop } from "./core/loop.js";
 import { createInput } from "./core/input.js";
 import { createDiag } from "./core/diag.js";
@@ -9,13 +10,14 @@ import { detectTier, createRenderer } from "./render/renderer.js";
 import { createSky } from "./render/sky.js";
 import { createWater } from "./render/water.js";
 import { applySplatMapping } from "./render/splat.js";
-import { createShadows } from "./render/shadows.js";
+import { createShadows, createCascadedShadows } from "./render/shadows.js";
 import { createGraphics } from "./render/enhancements.js";
 import { initTerrain, heightAt, getTerrainSeed } from "./world/terrain.js";
 import { createChunks } from "./world/chunks.js";
 import { buildRoads } from "./world/roads.js";
 import { configureLakes } from "./world/lakes.js";
 import { createProps } from "./world/props.js";
+import { createPhotoscans } from "./world/photoscans.js";
 import { addRoadMeshes } from "./world/roadmesh.js";
 import { parseFx, createPost, FX, NEEDS_COMPOSER } from "./render/post.js";
 import { createOrient } from "./ui/orient.js";
@@ -28,7 +30,7 @@ import { createMenu } from "./ui/menu.js";
 import { createTouch } from "./ui/touch.js";
 import { runSelfTests } from "./core/selftest.js";
 
-const BUILD = "m10.0";
+const BUILD = "m11.0";
 const SEED = 20261224;
 const TRAFFIC_BY_TIER = { high: 10, mid: 7, low: 4 };
 
@@ -83,7 +85,10 @@ async function boot() {
   const sun = new THREE.DirectionalLight(0xffd9a0, 3.1);
   sun.position.copy(sky.sunDir).multiplyScalar(420);
   scene.add(sun, sun.target);
-  const shadows = createShadows(sun, sky.sunDir, tier, { soft: renderer.shadowMap.type === THREE.VSMShadowMap });
+  const shadows = fxBits & FX.SOFT_SHADOWS
+    ? createCascadedShadows({ scene, camera, sunLight: sun, sunDir: sky.sunDir, tier,
+      soft: renderer.shadowMap.type === THREE.VSMShadowMap, CSM })
+    : createShadows(sun, sky.sunDir, tier, { soft: false });
   const graphics = createGraphics({ renderer, scene, camera, tier, bits: fxBits, seed: SEED });
 
   stage("Building terrain…", 40);
@@ -120,11 +125,18 @@ async function boot() {
     scene, roads, heightAt, economy,
     autoOn: params.get("auto") !== "0" && !window.__SELFTEST__,
     profileId: economy.selected,
+    paintEffects: !!(fxBits & FX.MATERIALS),
+    onAssembly(assembly) { shadows.register(assembly.group); graphics.attachVehicle(assembly); },
   });
   const trafficCount = params.get("traffic") === "0" ? 0 : TRAFFIC_BY_TIER[tier] || 4;
   const traffic = createTraffic({
     scene, centreline: roads.centreline, count: trafficCount, seed: SEED, start: driver.spawn,
   });
+
+  // Register all lit materials, including shared instanced/terrain materials.
+  // The optional scan loads asynchronously and registers its own materials.
+  shadows.register(scene);
+  const photoscans = fxBits & FX.MATERIALS ? createPhotoscans({ scene, roads, tier, shadows, seed: SEED + 211 }) : null;
 
   // ---- camera rig (chase + free-fly) -------------------------------------
   const storedMode = localStorage.getItem("valemoor.cam");
@@ -254,6 +266,7 @@ async function boot() {
     prevPos.copy(camState.pos);
     sky.follow(camera.position);
     water.update(0, camera.position);
+    shadows.update();
 
     diag.frame(performance.now() - tFrame);
     tFrame = performance.now();
@@ -281,6 +294,7 @@ async function boot() {
   rig.reSnap();
   sky.follow(camera.position);
   water.update(0, camera.position);
+  shadows.update();
   if (renderer.compileAsync) await renderer.compileAsync(scene, camera);
   renderer.render(scene, camera);
 
@@ -288,14 +302,16 @@ async function boot() {
   document.getElementById("loading")?.classList.add("hidden");
   loop.start();
   const postReady = fxBits & NEEDS_COMPOSER
-    ? createPost({ renderer, scene, camera, tier, bits: fxBits, sunDir: sky.sunDir, sunColor: sky.sunColor })
+    ? createPost({ renderer, scene, camera, tier, bits: fxBits, sunDir: sky.sunDir, sunColor: sky.sunColor,
+      getMoving: () => [driver.assembly.group, ...traffic.cars.map((car) => car.mesh)],
+      getCar: () => driver.car })
       .then((p) => { post = p; diag.set("fx", { bits: fxBits, ...p.info }); return p; },
         (err) => { console.warn("post FX unavailable:", err); return null; })
     : Promise.resolve(null);
 
   // expose hooks for the self-test and console debugging
   window.__game = {
-    BUILD, tier, scene, camera, renderer, loop, chunks, roads, props, lakes, water, terrainMat,
+    BUILD, tier, scene, camera, renderer, loop, chunks, roads, props, lakes, water, terrainMat, shadows, photoscans,
     sky, input, diag, camState, sound, economy, traffic, hud, menu, touch, fxBits, graphics,
     get post() { return post; },
     get driver() { return driver; },

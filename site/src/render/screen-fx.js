@@ -1,6 +1,6 @@
-// Depth-aware screen effects: SSAO, sun shafts and camera-motion blur.
-// These are real-time screen-space approximations, not path-traced lighting or
-// per-object velocity blur. All three share the same scene depth pass.
+// Depth-aware screen effects: SSAO, sun shafts, local heat shimmer and
+// camera/per-object motion blur. These are screen-space approximations, not
+// path-traced lighting; moving rigid objects provide a separate velocity pass.
 import * as THREE from "three";
 import { shaderCompiles } from "./glcheck.js";
 import { FX } from "./fx.js";
@@ -9,6 +9,8 @@ export const SCREEN_SHADER = {
   uniforms: {
     tDiffuse: { value: null },
     tDepth: { value: null },
+    tObjectVelocity: { value: null },
+    tObjectDepth: { value: null },
     uResolution: { value: new THREE.Vector2(1, 1) },
     uInvProjection: { value: new THREE.Matrix4() },
     uInvViewProjection: { value: new THREE.Matrix4() },
@@ -21,6 +23,12 @@ export const SCREEN_SHADER = {
     uAo: { value: 0 },
     uRays: { value: 0 },
     uMotion: { value: 0 },
+    uObjectMotion: { value: 0 },
+    uHeatUv: { value: new THREE.Vector2(0.5, 0.5) },
+    uHeatDepth: { value: 1 },
+    uHeatStrength: { value: 0 },
+    uHeatVisibility: { value: 0 },
+    uHeatTime: { value: 0 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -31,6 +39,8 @@ export const SCREEN_SHADER = {
   fragmentShader: `
     uniform sampler2D tDiffuse;
     uniform sampler2D tDepth;
+    uniform sampler2D tObjectVelocity;
+    uniform sampler2D tObjectDepth;
     uniform vec2 uResolution;
     uniform mat4 uInvProjection;
     uniform mat4 uInvViewProjection;
@@ -43,6 +53,12 @@ export const SCREEN_SHADER = {
     uniform float uAo;
     uniform float uRays;
     uniform float uMotion;
+    uniform float uObjectMotion;
+    uniform vec2 uHeatUv;
+    uniform float uHeatDepth;
+    uniform float uHeatStrength;
+    uniform float uHeatVisibility;
+    uniform float uHeatTime;
     varying vec2 vUv;
     vec3 viewAt(vec2 uv, float depth) {
       vec4 p = uInvProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
@@ -52,8 +68,18 @@ export const SCREEN_SHADER = {
       return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
     }
     void main() {
-      vec4 source = texture2D(tDiffuse, vUv);
       float depth = texture2D(tDepth, vUv).r;
+      vec2 heatUv = vUv;
+      if (uHeatStrength > 0.0 && uHeatVisibility > 0.0) {
+        vec2 heatDelta = (vUv - uHeatUv) * vec2(uResolution.x / uResolution.y, 1.0);
+        float heatShape = 1.0 - smoothstep(0.025, 0.19, length(heatDelta));
+        float heatUnoccluded = smoothstep(uHeatDepth - 0.001, uHeatDepth + 0.001, depth);
+        float phase = uHeatTime * 3.4;
+        vec2 shimmer = vec2(sin(vUv.y * 116.0 + phase + sin(vUv.x * 53.0 - phase)),
+          cos(vUv.x * 78.0 - phase * 0.8 + sin(vUv.y * 63.0 + phase)));
+        heatUv = clamp(vUv + shimmer * uHeatStrength * heatShape * heatUnoccluded * uHeatVisibility, 0.001, 0.999);
+      }
+      vec4 source = texture2D(tDiffuse, heatUv);
       vec3 color = source.rgb;
       if (uMotion > 0.5 && uHistory > 0.5 && depth < 0.99999) {
         vec4 world = uInvViewProjection * vec4(vUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
@@ -62,6 +88,13 @@ export const SCREEN_SHADER = {
         if (previous.w > 0.0) {
           vec2 prevUv = previous.xy / previous.w * 0.5 + 0.5;
           vec2 velocity = (vUv - prevUv) * 0.55;
+          if (uObjectMotion > 0.5) {
+            vec4 objectVelocity = texture2D(tObjectVelocity, vUv);
+            float objectDepth = texture2D(tObjectDepth, vUv).r;
+            if (objectVelocity.a > 0.5 && abs(objectDepth - depth) < 0.0001) {
+              velocity = (objectVelocity.rg - vec2(128.0 / 255.0)) * 0.25 * 0.55;
+            }
+          }
           float amount = length(velocity);
           if (amount > 0.0001) {
             velocity *= min(1.0, 0.028 / amount);
@@ -126,6 +159,7 @@ export function createScreenController({ ShaderPass, camera, sunDir, sunColor, b
   u.uAo.value = bits & FX.AO ? 1 : 0;
   u.uRays.value = bits & FX.VOLUMETRIC ? 1 : 0;
   u.uMotion.value = bits & FX.MOTION ? 1 : 0;
+  u.uHeatStrength.value = bits & FX.VOLUMETRIC ? 0.006 : 0;
   pass.material.depthTest = false;
   pass.material.depthWrite = false;
   const draw = pass.render.bind(pass);
@@ -137,6 +171,7 @@ export function createScreenController({ ShaderPass, camera, sunDir, sunColor, b
   const previous = new THREE.Matrix4();
   const sunPoint = new THREE.Vector3();
   const forward = new THREE.Vector3();
+  const heatPoint = new THREE.Vector3();
   const lastPosition = new THREE.Vector3();
   const lastQuaternion = new THREE.Quaternion();
   let hasHistory = false;
@@ -145,7 +180,7 @@ export function createScreenController({ ShaderPass, camera, sunDir, sunColor, b
     u.uResolution.value.set(Math.max(1, width * dpr), Math.max(1, height * dpr));
     hasHistory = false;
   }
-  function prepare() {
+  function prepare(car = null) {
     camera.updateMatrixWorld();
     current.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     u.uInvProjection.value.copy(camera.projectionMatrixInverse);
@@ -160,6 +195,15 @@ export function createScreenController({ ShaderPass, camera, sunDir, sunColor, b
     u.uSunUv.value.set(sunPoint.x * 0.5 + 0.5, sunPoint.y * 0.5 + 0.5);
     u.uSunVisibility.value = facing;
     u.uSunColor.value.copy(sunColor);
+    if (car && Number.isFinite(car.x + car.y + car.z)) {
+      const heading = Number.isFinite(car.heading) ? car.heading : 0;
+      const rear = (car.wheelbase || 2.5) * 0.6;
+      heatPoint.set(car.x - Math.cos(heading) * rear, car.y + 0.65, car.z - Math.sin(heading) * rear).project(camera);
+      u.uHeatUv.value.set(heatPoint.x * 0.5 + 0.5, heatPoint.y * 0.5 + 0.5);
+      u.uHeatDepth.value = heatPoint.z * 0.5 + 0.5;
+      u.uHeatVisibility.value = heatPoint.z > -1 && heatPoint.z < 1 && Math.abs(heatPoint.x) < 1.5 && Math.abs(heatPoint.y) < 1.5 ? 1 : 0;
+    } else u.uHeatVisibility.value = 0;
+    u.uHeatTime.value = performance.now() * 0.001;
   }
   function finish() {
     previous.copy(current);
@@ -167,5 +211,10 @@ export function createScreenController({ ShaderPass, camera, sunDir, sunColor, b
     lastQuaternion.copy(camera.quaternion);
     hasHistory = true;
   }
-  return { pass, prepare, finish, resize };
+  function setObjectMotion(motion) {
+    u.tObjectVelocity.value = motion?.target.texture || null;
+    u.tObjectDepth.value = motion?.target.depthTexture || null;
+    u.uObjectMotion.value = motion ? 1 : 0;
+  }
+  return { pass, prepare, finish, resize, setObjectMotion };
 }

@@ -1,6 +1,16 @@
 # PROGRESS
 
-Current status: 2026-12-28 · build `m10.0` · branch `main`
+Current status: 2026-12-28 · build `m11.0` · branch `main`
+
+## M11 — advanced driving graphics
+
+- Kept the lofted vehicles, GPU-instanced props, sky shader, particles, HUD, planar road reflection and screen-space god rays. Added a road-bounded relaxed racing line and braking profile for the attract driver.
+- Added browser canvas surface maps (data-texture fallback), height-field parallax occlusion on asphalt, physical clearcoat with local-space flakes, two/three real camera-frustum shadow cascades, and thin-leaf absorption on the existing stylized foliage. Existing material hooks are composed with the CSM addon.
+- Added instanced ray-marched smoke puffs, local screen-space heat distortion, a time-sliced real-time cube probe on the car paint, and a separate rigid-object velocity/depth pass for motion blur. Added a bundled, simplified CC0 Poly Haven boulder scan with [provenance and attribution](assets/photoscans/README.md).
+- The default remains high and `fx=4095`; `?q=low&fx=0` is the lighter fallback. M11 self-test budgets were raised to high 500 draws/3.2 M triangles, mid 350/1.5 M, low 300/1.1 M, with material/texture/program limits 48/56/56. They do not imply the older budgets or frame-rate targets are met.
+- Node: **180/180**; DOM and five jsdom boot variants pass. The extended Chromium/SwiftShader suite passes all individual masks, low/mid/high self-tests, no-float fallback and real-framebuffer checks including cascades, POM, flakes, smoke, scans, heat and stationary-camera per-object motion blur. No physical GPU or phone was tested.
+- One 320×180 SwiftShader startup snapshot after the scan and cube probe loaded, with traffic disabled, reported high **300 draws / 2,301,114 submitted triangles / 47 textures / 43 programs**; low reported **220 draws / 762,740 triangles / 44 textures / 43 programs**. These are multipass resource snapshots, not device benchmarks. Uncached local Resource Timing logged about **58** entries (`fx=0`) and **72** (full); entries can include non-HTTP resources.
+- See [UNVERIFIED.md](UNVERIFIED.md) for rendering/physics approximations and real-device checks still needed.
 
 ## M10 — procedural world
 
@@ -20,7 +30,7 @@ Current status: 2026-12-28 · build `m10.0` · branch `main`
 - Added graphics/terrain regression checks and an optional real-WebGL browser suite. Node: **126/126**; jsdom DOM/boot: pass; Chromium SwiftShader: individual masks, pixel changes, HDR readback, driving, resize, 4× MSAA depth and no-float fallback pass. Browser self-test passed on low, mid and high. No physical GPU or real phone was tested.
 - The quality-first self-test counts additional reflection/shadow/post passes and now budgets high 400 draws/1.8 M triangles, mid 250/750 k, low 200/600 k; shader-program cap is 40. These supersede the older budgets below, not measured frame-rate guarantees.
 
-The M9 section and sections below are **historical milestone notes**; old statements about terrain, deferred SSAO, material-only reflections, default flags, budgets or browser availability are superseded by M10. Current limitations are in [UNVERIFIED.md](UNVERIFIED.md).
+The M10, M9 and sections below are **historical milestone notes**; old statements about single-cascade shadows, camera-only blur, deferred SSAO, budgets or browser availability are superseded by M11. Current limitations are in [UNVERIFIED.md](UNVERIFIED.md).
 
 ## Milestones
 

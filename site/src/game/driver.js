@@ -9,7 +9,7 @@ const IDLE = { throttle: 0, brake: 0, steer: 0, handbrake: 0, nitro: 0 };
 const DRIFT_SLIP = 0.45; // rear slip above this counts as a drift
 const DRIFT_MIN_MS = 12; // …at speeds above this (m/s)
 
-export function createDriver({ scene, roads, heightAt, economy, autoOn: autoStart = true, profileId }) {
+export function createDriver({ scene, roads, heightAt, economy, autoOn: autoStart = true, profileId, paintEffects = true, onAssembly = null }) {
   let autoOn = autoStart;
   const spawnT = 0.08;
   const a = roads.curve.getPointAt(spawnT);
@@ -31,8 +31,9 @@ export function createDriver({ scene, roads, heightAt, economy, autoOn: autoStar
       Object.values(assembly.materials).forEach((m) => m.dispose());
     }
     profile = p;
-    assembly = buildCar(p);
+    assembly = buildCar(p, { paintEffects });
     scene.add(assembly.group);
+    onAssembly?.(assembly);
     if (keep && car) {
       car = createCar(p, car.x, car.z, car.heading); // keep place, reset speed
     } else {
@@ -96,7 +97,7 @@ export function createDriver({ scene, roads, heightAt, economy, autoOn: autoStar
         if (autoOn && !human && attract.idle > 4) {
           drive = attract.compute(car);
           api.autopilot = true;
-          if (drive.lost) { // wandered off the network: respawn on the centreline
+          if (drive.lost) { // wandered off the network: respawn on the racing line
             const p = attract.poseAt();
             resetCar(car, p.x, p.z, p.h);
             drive = IDLE;

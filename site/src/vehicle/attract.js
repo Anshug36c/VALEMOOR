@@ -1,13 +1,13 @@
 // Attract-mode autopilot: pure-pursuit steering with curvature-based speed
-// control along the road centreline. Keeps the preview alive with no input
-// and doubles as a camera/physics test bed. Precomputes curvature once;
-// per-frame work is a bounded window search (no allocations).
+// control along a bounded, relaxed racing line. Keeps the preview
+// alive with no input and doubles as a camera/physics test bed. The racing
+// line and braking profile are prepared once; per-frame search is bounded.
 
 const ACCEL_LAT = 6; // m/s², comfortable cornering target for the autopilot
 const A_BRAKE = 6; // m/s², planned braking rate
 const MAX_SPEED = 22; // m/s (~80 km/h): calm preview pace
 const LOST_M2 = 15 * 15; // off-line beyond this → report lost (caller respawns)
-const SAMPLE_M = 2.9; // centreline sample spacing (roads.js SAMPLE_STEP)
+const SAMPLE_M = 2.9; // approximate road sample spacing (roads.js SAMPLE_STEP)
 
 function wrap(a) {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -15,16 +15,48 @@ function wrap(a) {
   return a;
 }
 
+/**
+ * Relax a closed road polyline toward a shorter, lower-curvature path while
+ * constraining every point to the road corridor. This is a geometric racing
+ * line, not a globally optimal lap-time solver or an overtaking planner.
+ * The normal coordinates and Jacobi updates make the seam deterministic.
+ */
+export function buildRacingLine(centreline, { halfWidth = 4.2, margin = 1.6, iterations = 140 } = {}) {
+  const n = centreline.length;
+  if (n < 3) throw new RangeError("racing line needs at least three points");
+  const limit = Math.max(0, halfWidth - Math.max(0, margin));
+  const nx = new Float32Array(n), nz = new Float32Array(n);
+  let offsets = new Float32Array(n), next = new Float32Array(n);
+  const x = new Float32Array(n), z = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = centreline[(i + n - 1) % n], b = centreline[(i + 1) % n];
+    const dx = b.x - a.x, dz = b.z - a.z, inv = 1 / (Math.hypot(dx, dz) || 1);
+    nx[i] = -dz * inv; nz[i] = dx * inv;
+  }
+  for (let pass = 0; pass < Math.max(0, Math.floor(iterations)); pass++) {
+    for (let i = 0; i < n; i++) {
+      const a = (i + n - 1) % n, b = (i + 1) % n, p = centreline[i];
+      const midX = (centreline[a].x + nx[a] * offsets[a] + centreline[b].x + nx[b] * offsets[b]) * 0.5;
+      const midZ = (centreline[a].z + nz[a] * offsets[a] + centreline[b].z + nz[b] * offsets[b]) * 0.5;
+      const target = (midX - p.x) * nx[i] + (midZ - p.z) * nz[i];
+      next[i] = Math.max(-limit, Math.min(limit, offsets[i] + (target - offsets[i]) * 0.55));
+    }
+    [offsets, next] = [next, offsets];
+  }
+  for (let i = 0; i < n; i++) {
+    x[i] = centreline[i].x + nx[i] * offsets[i];
+    z[i] = centreline[i].z + nz[i] * offsets[i];
+  }
+  return { x, z, offsets, limit };
+}
+
 export function createAttract(centreline) {
   const n = centreline.length;
-  const xs = new Float32Array(n);
-  const zs = new Float32Array(n);
+  const line = buildRacingLine(centreline);
+  const xs = line.x;
+  const zs = line.z;
   const hs = new Float32Array(n); // tangent heading per sample
   const kap = new Float32Array(n); // curvature (1/m) per sample
-  for (let i = 0; i < n; i++) {
-    xs[i] = centreline[i].x;
-    zs[i] = centreline[i].z;
-  }
   for (let i = 0; i < n; i++) {
     const a = (i - 1 + n) % n, b = (i + 1) % n;
     hs[i] = Math.atan2(zs[b] - zs[a], xs[b] - xs[a]);
@@ -65,6 +97,7 @@ export function createAttract(centreline) {
   }
 
   return {
+    line,
     /** Track human input; returns seconds since the last input. */
     noteInput(hasInput, dt) {
       idleTime = hasInput ? 0 : idleTime + dt;
@@ -73,7 +106,7 @@ export function createAttract(centreline) {
     get idle() {
       return idleTime;
     },
-    /** Nearest centreline pose (for respawn after `lost`). */
+    /** Nearest racing-line pose (for respawn after `lost`). */
     poseAt(i) {
       const j = (((i ?? idx) % n) + n) % n;
       return { x: xs[j], z: zs[j], h: hs[j] };

@@ -1,37 +1,42 @@
-# Known limitations and unverified items — M10
+# Known limitations and unverified items — M11
 
-## Procedural-world approximations
+## Rendering approximations and fallbacks
 
-- Terrain uses deterministic gradient Perlin noise and thermal erosion. Road splines and terrain are rebuilt from the seed; the landscape differs from earlier builds.
-- Wheel IK is a bounded **visual, one-axis joint per wheel**. It follows sampled ground within its travel range but does not apply suspension forces or individually simulated tyre contacts. Extreme terrain can exceed its travel.
-- Splat weights are per-vertex slope/height/shore masks, not a painted high-resolution splat texture. Four generated colour layers are blended when effect bit 16 is enabled; without it, vertex colours are used.
-- Lake water uses animated procedural waves and an **analytic sky/sun reflection**, not a dynamic reflection of scene objects. There is no buoyancy, water collision or swimming: the car drives on the carved lake bed and may appear underwater. The lake is kept away from roads and vegetation.
-- Volumetric clouds are a fixed-step raymarch through a bounded 3-D density slab, not a full weather simulation; they do not cast cloud shadows into the world. The environment-lighting PMREM uses a cheaper static 2-D cloud layer until the sun is rebaked. Sky scattering is an analytic Rayleigh/Mie single-scattering approximation, not a physically complete atmosphere. World fog remains uniform `FogExp2`, not height fog.
-- Only terrain meshes are chunk-streamed; roads and vegetation remain global. Generation is on the main thread. The 6 ms update budget is **soft**: one chunk build can exceed it. Edge skirts conceal LOD cracks but do not eliminate all possible transitions or popping.
-- Poisson filtering enforces separate minimum distances within the combined tree group, within shrubs and within rocks; it does not enforce one shared distance between different groups.
+- **Cascaded shadows:** high uses three camera-frustum cascades; mid/low use two. Without bit 2048, the earlier single follow-camera shadow is used. VSM falls back to PCF if float render targets are unavailable. Standard/physical scene materials receive cascades; custom sky and water shaders do not receive their shadows. The reflection cameras reuse the main camera's shadow maps.
+- **Car and road reflections:** the road uses a local horizontal planar reflection that can stretch or fade on banked or steep surfaces. The car's cube probe captures one face per frame over six frames and waits about 1.2 seconds before starting the next capture; it can be stale or inconsistent during fast motion. The car is hidden during capture. Neither technique is ray tracing or full-scene screen-space reflection. Water reflects an analytic sky/sun, not scene objects.
+- **Parallax and paint:** asphalt POM ray-marches a generated height field for shading only; it does not alter geometry, collision or silhouettes. Procedural local-space flake perturbation sits beneath a physical clearcoat lobe; it is not measured automotive paint data.
+- **Foliage:** thin-leaf transmission uses a Beer–Lambert-style absorption term and view-dependent backlighting on stylized canopy geometry, not individually modelled leaves or volumetric subsurface diffusion. The added transmission term does not incorporate shadow attenuation.
+- **Smoke and heat:** smoke puffs ray-march a spherical density impostor and are instanced without per-puff depth sorting. They do not simulate fluid flow or exact intersections. Heat haze is a localized, depth-tested screen-space distortion around the car, not a thermodynamic simulation. Sun shafts and ambient occlusion are also screen-space approximations.
+- **Motion blur:** a separate velocity/depth pass tracks rigid player-car parts (including wheels) and traffic meshes; it does not track wind-deformed foliage, particles, skinned meshes or general vertex deformation. Camera and object teleports reset history. Motion is quantized into an 8-bit buffer and disocclusion/edges are approximate.
+- **Photogrammetry asset:** the bundled Poly Haven boulders are decimated and use 512 px textures. The [credit file](assets/photoscans/README.md) documents the CC0 license, source, transformations and collection-level capture evidence; the public collection article does not provide a separate per-mesh capture log. If the optional scan fails to load, generated rocks remain.
+- A failed volume-sky shader tries a 2-D cloud layer and then a plain sky; a failed water shader uses a standard material. Without floating-point render targets, the visible sky and direct/hemisphere lights remain, but HDR image-based lighting is disabled and post targets are 8-bit.
+- High quality and all effects remain the default. `?q=low&fx=0` is lighter, but still renders the core lake, wind and low-step clouds; `?q=auto` enables the tier heuristic. No frame-rate guarantee has been established. The M11 self-test's draw/triangle/resource limits were raised to account for the additional passes; passing them does not establish compliance with earlier budgets.
+- The historical 22-request target remains exceeded. Local uncached Chromium resource timing recorded approximately **58** entries for `?fx=0` and **72** for full effects, including the local scan; counts vary with browser and cache and can include non-HTTP resources. There is no bundling/build step.
 
-## Rendering fallbacks and remaining limits
+## Procedural-world and gameplay approximations
 
-- If the volume sky shader fails, a 2-D cloud layer is tried, followed by a plain sky. A failed water shader uses a standard material. On devices without floating-point render targets the visible sky and direct/hemisphere lights remain, but HDR image-based lighting is disabled; bloom uses 8-bit targets and VSM shadows fall back to PCF.
-- Ambient occlusion and sun shafts are screen-space approximations. Motion blur follows camera motion, not independent object vectors. Foliage transmission is a thin-surface approximation.
-- The road reflection is a mirrored camera on a horizontal plane near the player, so it can stretch on steep, curved or banked roads. Soft shadows use one player-following region, not cascades.
-- High quality and all effects remain the default. `?q=low&fx=0` is lighter, but still renders the core lake, wind and low-step volumetric clouds; `?q=auto` enables the tier heuristic. No frame-rate guarantee has been established.
-- The old 22-request target remains exceeded. A local uncached Chromium load observed approximately **50** successful same-origin requests with `?fx=0` and **60** with the full effect mask; counts vary with browser and cache. There is no bundling/build step.
+- Terrain uses deterministic gradient Perlin noise and thermal erosion; roads and terrain are rebuilt from the seed. Splat weights are per-vertex slope/height/shore masks, not a painted high-resolution splat texture.
+- Wheel IK is a bounded visual one-axis joint per wheel. It does not apply suspension forces or individually simulated tyre contacts. Extreme terrain can exceed its travel.
+- The lake has no buoyancy, water collision or swimming: cars drive on the bed and may appear underwater. The lake is kept away from roads and vegetation.
+- Volumetric clouds use a bounded fixed-step 3-D density raymarch, not a complete weather simulation, and do not cast cloud shadows. The environment PMREM uses a cheaper static cloud layer until rebaked. Atmospheric scattering is an analytic approximation; world fog is uniform `FogExp2`, not height fog.
+- Only terrain is chunk-streamed; roads, vegetation and scanned boulders are global. Generation is on the main thread. The 6 ms budget is soft: one chunk build can exceed it. Edge skirts conceal, but do not eliminate, all LOD transitions.
+- Poisson filtering enforces separate distances within trees, shrubs and procedural rocks, not one shared distance across all groups.
+- The racing line is a deterministic, road-bounded geometric relaxation followed with pure-pursuit steering and a braking profile. It is not a globally optimal lap-time solution and does not plan overtaking or avoid oncoming traffic. Traffic itself remains kinematic.
 
 ## What has been checked
 
-- Deterministic Node tests cover different terrain seeds, spline joins, lake/road clearance, actual Poisson spacing, splat weights, wheel contact targets and travel, LOD skirts, eviction and disposal, and simulated shader fallbacks. The jsdom UI and stub-WebGL boot tests pass.
-- Headless Chromium using **SwiftShader software WebGL** passed in-browser self-tests on low, mid and high tiers. Framebuffer comparisons show clouds, atmospheric scattering, lake water and moving waves, splat layers and wind change pixels. The extended browser suite also checks individual effect masks, driving/particles, resize, a simulated no-float fallback, MSAA depth, and HDR sky readback.
-- Software rendering is not representative of physical GPU speed, drivers, mobile browsers or battery use. A physical GPU and real phone have not been tested in this environment.
+- **180 deterministic Node checks** cover terrain, roads, vehicle simulation, racing-line bounds, canvas/data texture fallback, shader-hook composition, CSM splits, smoke pooling, object history and bundled glTF structure. The jsdom UI test and five stub-WebGL boot variants pass.
+- Headless Chromium with **SwiftShader software WebGL** passed low/mid/high browser self-tests, individual feature masks, no-float fallback and MSAA depth tests. Controlled framebuffer comparisons show clouds, water, splat, wind, POM, clearcoat flakes, CSM, scanned rocks, volume puffs, heat shimmer and rigid-object blur affect pixels; the object-motion probe keeps the camera stationary. This verifies those test scenes, not every camera angle or device.
+- A physical GPU, real mobile browser, thermal behaviour and battery use have not been tested. Software timings are not representative of those devices.
 
 ## Manual checks still needed
 
-1. **Real-device look and performance:** inspect terrain transitions, water shoreline and reflections, cloud quality, wind shadows, VSM light bleeding, AO, exposure and frame-time spikes on desktop and mobile GPUs. Measure battery and thermal impact at high resolution.
-2. **Driving feel and camera:** try the wheel suspension, steering/grip, braking, camera and autopilot through extended hands-on play, including uneven ground and lake edges.
-3. **Audio:** engine, skid and wind are synthesized; their balance has not been assessed by ear.
-4. **Touch and rotation:** button sizing, multi-touch, portrait FOV, rotation prompt and short-landscape layout need a physical phone/tablet check.
-5. **Traffic and economy:** lane convention, near-miss/contact thresholds, garage usability and pricing need playtesting. Traffic is kinematic and its vehicles have no wheels.
-6. **Keyboard accessibility:** Space is both handbrake and the activation key for a focused menu button. Keyboard-only garage navigation may need a different binding.
-7. **Deployment edge cases:** test the 404/deep-link experience and GitHub Pages on additional browsers.
+1. **Real-device look and performance:** inspect cascade seams, light bleeding, reflection staleness, POM aliasing, smoke blending, blur edges, shadows and frame-time spikes on desktop and mobile GPUs. Measure battery and thermal impact.
+2. **Driving and camera:** try racing-line autopilot, steering, braking, suspension and camera through extended play, including traffic, uneven ground and lake edges.
+3. **Audio:** synthesized engine, skid and wind balance has not been assessed by ear.
+4. **Touch and rotation:** button sizing, multi-touch, portrait FOV and short-landscape layout need physical phone/tablet checks.
+5. **Traffic and economy:** collision/near-miss thresholds, garage usability and pricing need playtesting. Traffic vehicles have no wheels.
+6. **Keyboard accessibility:** Space is both handbrake and the activation key for a focused menu button; keyboard-only garage navigation may need a different binding.
+7. **Deployment edge cases:** test 404/deep-link behaviour and GitHub Pages on additional browsers.
 
-Worker-based chunk generation, cascaded shadows, time-of-day presets and SMAA remain deferred.
+Worker-based chunk generation, height fog, time-of-day presets and SMAA remain deferred.

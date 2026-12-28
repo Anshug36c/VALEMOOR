@@ -10,9 +10,12 @@ import { PCFShadowMap, VSMShadowMap } from "three";
 // Quality-first budgets count the reflection, shadow and post passes too.
 // They supersede the original single-pass limits; see README and PROGRESS.
 const BUDGET = {
-  high: { draws: 400, tris: 1.8e6 },
-  mid: { draws: 250, tris: 7.5e5 },
-  low: { draws: 200, tris: 6.0e5 },
+  // M11 adds 2–3 shadow cascades, a time-sliced cube face, photoscan
+  // instances, and a moving-object velocity pass. These are new limits,
+  // not evidence that the older M10 budgets or any frame-rate target hold.
+  high: { draws: 500, tris: 3.2e6 },
+  mid: { draws: 350, tris: 1.5e6 },
+  low: { draws: 300, tris: 1.1e6 },
 };
 
 function assert(cond, msg) {
@@ -83,11 +86,10 @@ export async function runSelfTests(g) {
   // t5 — resource counts
   t("t5", "material / texture / program counts", () => {
     const d = window.__diag();
-    assert(d.materials <= 40, "materials " + d.materials);
-    assert(d.textures <= 40, "textures " + d.textures);
-    // VSM, reflection, bloom and screen FX add programs to the original cap.
-    assert(d.programs <= 40, "programs " + d.programs + " > 40");
-    return `mat ${d.materials}/40, tex ${d.textures}/40, progs ${d.programs}/40`;
+    assert(d.materials <= 48, "materials " + d.materials);
+    assert(d.textures <= 56, "textures " + d.textures);
+    assert(d.programs <= 56, "programs " + d.programs + " > 56");
+    return `mat ${d.materials}/48, tex ${d.textures}/56, progs ${d.programs}/56`;
   });
 
   t("graphics", "requested graphics effects are attached", () => {
@@ -97,9 +99,12 @@ export async function runSelfTests(g) {
     if (bits & FX.MATERIALS) {
       assert(road.material.map && road.material.normalMap && road.material.roughnessMap, "road surface maps missing");
       assert(g.graphics.terrainMaps?.normal, "terrain normal map missing");
+      assert(road.material.userData.parallax, "parallax occlusion missing");
+      assert(g.assembly.materials.paintMat.userData.flake, "clearcoat flakes missing");
+      assert(g.photoscans, "optional photoscan loader missing");
     }
-    if (bits & FX.REFLECTION) assert(g.graphics.reflection, "road reflection missing");
-    if (bits & FX.PARTICLES) assert(g.graphics.particles, "tyre particles missing");
+    if (bits & FX.REFLECTION) assert(g.graphics.reflection && g.graphics.carReflection, "dynamic reflection missing");
+    if (bits & FX.PARTICLES) assert(g.graphics.particles && g.graphics.smoke, "tyre particles or volume smoke missing");
     if (bits & FX.SSS) assert(g.props.meshes[1].material.userData.scattering, "foliage transmission missing");
     if (bits & NEEDS_COMPOSER) assert(g.post, "post-processing did not load");
     for (const [flag, key] of [[FX.BLOOM, "bloom"], [FX.GRADE, "grade"], [FX.AO, "ao"],
@@ -109,6 +114,9 @@ export async function runSelfTests(g) {
     if (bits & (FX.AO | FX.VOLUMETRIC | FX.MOTION)) {
       assert(g.post?.screen?.pass.uniforms.tDepth.value, "scene depth missing");
     }
+    if (bits & FX.MOTION) assert(g.post?.objectMotion, "per-object velocity pass missing");
+    if (bits & FX.VOLUMETRIC) assert(g.post?.info.heatHaze, "heat haze missing");
+    if (bits & FX.SOFT_SHADOWS) assert(g.shadows.mode === "csm" && g.shadows.cascades >= 2, "cascaded shadows missing");
     const floatTargets = !!g.renderer.getContext().getExtension("EXT_color_buffer_float");
     const expectedShadow = (bits & FX.SOFT_SHADOWS) && floatTargets ? VSMShadowMap : PCFShadowMap;
     assert(g.renderer.shadowMap.type === expectedShadow, "unexpected shadow fallback");

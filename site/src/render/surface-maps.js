@@ -1,5 +1,6 @@
 // Tileable procedural colour, tangent-space normal and roughness maps.
-// All inputs are deterministic; no images, network requests or canvas are used.
+// Deterministic generated canvas textures in browsers; data textures provide
+// the same pixels in headless environments without a working 2D canvas.
 import * as THREE from "three";
 
 const clamp01 = (n) => Math.max(0, Math.min(1, n));
@@ -42,7 +43,24 @@ export function buildNoiseField(size = 256, seed = 1) {
 }
 
 function texture(data, size, anisotropy, color = false) {
-  const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  let t = null;
+  // The procedural pixels remain deterministic; canvas is an upload source,
+  // not an external asset. Headless/unsupported 2D contexts retain DataTexture.
+  try {
+    if (typeof document !== "undefined") {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      const image = ctx?.createImageData(size, size);
+      if (image?.data?.length === data.length) {
+        image.data.set(data);
+        ctx.putImageData(image, 0, 0);
+        t = new THREE.CanvasTexture(canvas);
+        t.flipY = false; // matches DataTexture and the generated normal map
+      }
+    }
+  } catch (_) { /* no usable 2D context: deterministic data-texture fallback */ }
+  if (!t) t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.magFilter = THREE.LinearFilter;
   t.minFilter = THREE.LinearMipmapLinearFilter;
@@ -58,6 +76,7 @@ export function createSurfaceMaps({ size = 256, seed = 1, anisotropy = 1, kind =
   const color = new Uint8Array(size * size * 4);
   const normal = new Uint8Array(size * size * 4);
   const rough = new Uint8Array(size * size * 4);
+  const height = new Uint8Array(size * size * 4);
   const normalStrength = kind === "asphalt" ? 3.6 : 2.5;
   const range = kind === "asphalt" ? 0.44 : 0.27;
   const at = (x, y) => field[wrap(y, size) * size + wrap(x, size)];
@@ -77,12 +96,15 @@ export function createSurfaceMaps({ size = 256, seed = 1, anisotropy = 1, kind =
       const r = Math.round(255 * clamp01(0.73 + (h - 0.5) * range));
       rough[o] = rough[o + 1] = rough[o + 2] = r;
       rough[o + 3] = 255;
+      height[o] = height[o + 1] = height[o + 2] = Math.round(h * 255);
+      height[o + 3] = 255;
     }
   }
   const maps = {
     color: texture(color, size, anisotropy, true),
     normal: texture(normal, size, anisotropy),
     roughness: texture(rough, size, anisotropy),
+    height: texture(height, size, anisotropy),
   };
   return { ...maps, dispose() { Object.values(maps).forEach((map) => map.dispose()); } };
 }

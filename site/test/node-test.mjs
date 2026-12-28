@@ -167,6 +167,7 @@ await (await import("./m7-section.mjs")).runM7Section({ ok });
 
 (await import("./graphics-section.mjs")).runGraphicsSection({ ok, THREE, road, chunksMod });
 (await import("./procedural-section.mjs")).runProceduralSection({ ok, THREE, terrain, road, chunksMod, propsMod });
+(await import("./advanced-section.mjs")).runAdvancedSection({ ok, THREE, road });
 
 console.log(`\n${fail === 0 ? "ALL PASS" : "FAILURES"}: ${pass} passed, ${fail} failed\n`);
 process.exit(fail === 0 ? 0 : 1);

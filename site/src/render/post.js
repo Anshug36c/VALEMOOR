@@ -4,10 +4,11 @@ import * as THREE from "three";
 import { GRADE_SHADER, gradeCompiles } from "./grade.js";
 import { createScreenController, screenCompiles } from "./screen-fx.js";
 import { FX } from "./fx.js";
+import { createObjectMotion } from "./object-motion.js";
 
 export { FX, ALL_FX, NEEDS_COMPOSER, parseFx } from "./fx.js";
 
-export async function createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor }) {
+export async function createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor, getMoving = () => [], getCar = () => null }) {
   const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }, { ShaderPass }] = await Promise.all([
     import("three/addons/postprocessing/EffectComposer.js"),
     import("three/addons/postprocessing/RenderPass.js"),
@@ -34,6 +35,8 @@ export async function createPost({ renderer, scene, camera, tier, bits, sunDir, 
   composer.addPass(new RenderPass(scene, camera));
   const screen = needsDepth && screenCompiles(gl)
     ? createScreenController({ ShaderPass, camera, sunDir, sunColor, bits }) : null;
+  const objectMotion = screen && (bits & FX.MOTION) ? createObjectMotion({ renderer, camera, getMoving }) : null;
+  screen?.setObjectMotion(objectMotion);
   if (screen) composer.addPass(screen.pass); // reads the beauty pass's own depth
   const bloom = bits & FX.BLOOM ? new UnrealBloomPass(new THREE.Vector2(1, 1), 0.32, 0.45, 0.88) : null;
   if (bloom) {
@@ -57,6 +60,7 @@ export async function createPost({ renderer, scene, camera, tier, bits, sunDir, 
     composer.setPixelRatio(dpr);
     composer.setSize(window.innerWidth, window.innerHeight);
     screen?.resize(window.innerWidth, window.innerHeight, dpr);
+    objectMotion?.resize(window.innerWidth, window.innerHeight, dpr);
   }
   resize();
   window.addEventListener("resize", resize);
@@ -65,9 +69,11 @@ export async function createPost({ renderer, scene, camera, tier, bits, sunDir, 
     render(beforeRender) {
       renderer.info.reset();
       if (beforeRender) beforeRender();
-      screen?.prepare();
+      objectMotion?.render();
+      screen?.prepare(getCar());
       composer.render();
       screen?.finish();
+      objectMotion?.finish();
     },
     resize,
     info: {
@@ -75,11 +81,14 @@ export async function createPost({ renderer, scene, camera, tier, bits, sunDir, 
       ao: !!screen && !!(bits & FX.AO),
       volumetric: !!screen && !!(bits & FX.VOLUMETRIC),
       motion: !!screen && !!(bits & FX.MOTION),
+      objectMotion: !!objectMotion,
+      heatHaze: !!screen && !!(bits & FX.VOLUMETRIC),
     },
     grade,
-    screen,
+    screen, objectMotion,
     dispose() {
       window.removeEventListener("resize", resize);
+      objectMotion?.dispose();
       for (const pass of composer.passes) pass.dispose?.();
       composer.dispose();
     },

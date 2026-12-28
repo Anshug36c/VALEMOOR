@@ -2,6 +2,7 @@
 // with per-segment material tagging (paint / glass / trim), LODs, wheels and
 // class details. Forward = local +Z. No binary assets — pure math (P.1).
 import * as THREE from "three";
+import { applyCarFlake } from "../render/car-paint.js";
 
 // silhouette control points: [u (0=rear, 1=front), height, tag]
 const SILHOUETTE = {
@@ -131,11 +132,14 @@ function box(w, h, d) {
 }
 
 /** Full car assembly: { group, wheels:[pivots], wheelMeshes, lod } */
-export function buildCar(profile) {
+export function buildCar(profile, { paintEffects = true } = {}) {
   const group = new THREE.Group();
-  const paintMat = new THREE.MeshStandardMaterial({
+  const PaintMaterial = paintEffects ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
+  const paintMat = new PaintMaterial({
     color: profile.color, metalness: 0.85, roughness: 0.32, envMapIntensity: 1.3,
+    ...(paintEffects ? { clearcoat: 0.95, clearcoatRoughness: 0.13 } : {}),
   });
+  if (paintEffects) applyCarFlake(paintMat);
   const glassMat = new THREE.MeshStandardMaterial({
     color: "#0d1216", metalness: 0.9, roughness: 0.08, envMapIntensity: 1.6,
   });
@@ -194,7 +198,7 @@ export function buildCar(profile) {
     group.add(wing);
   }
 
-  return { group, lod, wheels, wheelMeshes, materials: { paintMat, glassMat, trimMat } };
+  return { group, lod, wheels, wheelMeshes, materials: { paintMat, glassMat, trimMat, tireMat, rimMat, lightMat, tailMat } };
 }
 
 function makeCarBody(geo, profile, paint, glass, trim, light, tail, detailed) {

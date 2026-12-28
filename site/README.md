@@ -1,6 +1,6 @@
 # VALEMOOR
 
-An original, open-world 3D driving sandbox for the browser. Explore procedural terrain, drive 12 cars, and use keyboard or touch controls. Geometry, textures, sky lighting and engine audio are generated in code; there is no analytics or account service.
+An original, open-world 3D driving sandbox for the browser. Explore procedural terrain, drive 12 cars, and use keyboard or touch controls. Most geometry, textures, sky lighting and engine audio are generated in code; optional CC0 scanned rocks are bundled locally. There is no analytics or account service.
 
 ## Run
 
@@ -27,9 +27,16 @@ python3 -m http.server 8080
 
 ## Graphics
 
-The default is the **high** quality tier with all effects enabled, even on slower devices. In addition to the world systems above, the renderer uses generated normal and roughness maps, HDR environment lighting, filtered soft shadows, screen-space ambient occlusion, a local planar wet-road reflection, foliage transmission, tyre particles, sun shafts, camera-motion blur, bloom and colour grading.
+The default is the **high** quality tier with all effects enabled, even on slower devices. Existing lofted vehicles, instanced vegetation, shadow mapping, particles, sky and HUD are retained. The expanded renderer adds:
 
-These are real-time approximations, not path tracing: foliage scattering is a thin-surface effect; sun shafts and ambient occlusion are screen-space; motion blur follows the camera rather than individual objects; and the road reflection uses a horizontal plane near the car, fading on curved or banked road sections. Without floating-point render targets, the visible sky and direct lights remain, with LDR post-processing and PCF shadows instead of HDR environment lighting and VSM shadows. See [UNVERIFIED.md](UNVERIFIED.md).
+- **Cascaded shadows:** three camera-frustum cascades on high, two on mid/low, with VSM filtering when supported. Disabling bit 2048 restores the single follow-camera shadow.
+- **Materials:** generated browser canvas colour, normal, roughness and height textures (data-texture fallback); ray-marched parallax occlusion on asphalt; physical car clearcoat with procedural local-space flakes; and thin-leaf transmission on the stylized foliage.
+- **Reflections:** a real-time mirrored road pass and a local cube probe for car paint, captured one face per frame and refreshed periodically. Both are approximations; the road plane fades on steep/banked terrain, and the probe is not a perfect reflection of moving geometry.
+- **Smoke and screen effects:** pooled tyre particles plus ray-marched density puffs, local screen-space heat shimmer, depth-aware sun shafts and AO, and camera **and rigid-object** motion blur from a separate velocity/depth pass. Bloom and colour grading remain available.
+- **Photogrammetry-derived rocks:** two instanced, simplified boulders from Poly Haven's Namaqualand collection. The bundled file and source/process/license details are in [asset credits](assets/photoscans/README.md); no external asset service is used at runtime. If loading fails, procedural rocks remain.
+- **Racing-line AI:** the attract driver follows a bounded, relaxed racing line with a braking-distance speed profile. This is a geometric heuristic rather than a globally optimal or traffic-aware race planner.
+
+These are real-time approximations, not path tracing or fluid simulation. Motion vectors cover rigid player/traffic parts, not wind-deformed foliage or particles; volumetric puffs are not a simulated fluid; translucency uses stylized canopies. Without floating-point render targets, the visible sky and direct lights remain, with LDR post-processing and PCF cascades instead of HDR environment lighting and VSM. See [UNVERIFIED.md](UNVERIFIED.md).
 
 For a lighter fallback, use **`?q=low&fx=0`**. This disables optional effects including splat textures, but the core lake, wind and low-step clouds remain. `?q=auto` opts into hardware-based tier selection; it does not disable effects. Mid/high use 4× MSAA in the composer; low uses no composer MSAA. Chunk generation remains on the main thread; its 6 ms update budget is soft because a single build cannot be interrupted. Performance depends substantially on the device and resolution.
 
@@ -60,14 +67,14 @@ Combine effect bits by adding their values. `?fx=0` disables optional effects; f
 | 2 | post composer / HDR output and MSAA where supported |
 | 4 | wet road material |
 | 8 | colour grading |
-| 16 | procedural terrain and road colour, normal and roughness maps, including terrain splat layers |
+| 16 | canvas surface maps, terrain splat, asphalt POM, clearcoat flakes and optional bundled photoscans |
 | 32 | screen-space ambient occlusion |
-| 64 | local planar road reflection |
-| 128 | foliage transmission / subsurface approximation |
-| 256 | tyre dust and spray particles |
-| 512 | screen-space sun shafts |
-| 1024 | camera-motion blur |
-| 2048 | filtered soft shadows (VSM, with PCF fallback) |
+| 64 | planar road reflection and time-sliced car cube reflection |
+| 128 | thin-leaf foliage transmission approximation |
+| 256 | tyre dust/spray and ray-marched smoke puffs |
+| 512 | screen-space sun shafts and local heat haze |
+| 1024 | camera and rigid-object motion blur |
+| 2048 | cascaded shadow maps (VSM, with PCF fallback) |
 
 Bloom, grading, AO, shafts and motion blur also enable the composer when needed. Existing masks `0`–`15` retain their original meanings.
 
@@ -94,7 +101,7 @@ NODE_PATH=/tmp/valemoor-test/node_modules node --import ./site/test/boot-registe
 # Optional: BOOT_QS='?q=low&fx=0&audio=0' for the direct-render path
 ```
 
-Optional real-WebGL integration tests use Python Playwright and Chromium. By default they use SwiftShader (software rendering); `--hardware` requests the normal GPU path. The extended run checks every individual effect mask. Framebuffer tests compare cloud, atmosphere, water, wave, splat and wind effects, and exercise free-fly streaming.
+Optional real-WebGL integration tests use Python Playwright and Chromium. By default they use SwiftShader (software rendering); `--hardware` requests the normal GPU path. The extended run checks every individual effect mask. Framebuffer tests compare clouds, atmosphere, water, splat, wind, cascaded shadows, POM, clearcoat flakes, smoke, scans, heat haze and rigid-object motion; they also exercise free-fly streaming and a stationary-camera motion-vector probe.
 
 ```sh
 python3 -m pip install playwright
@@ -102,19 +109,20 @@ python3 -m playwright install chromium
 python3 site/test/browser-smoke.py --extended
 ```
 
-The quality-first self-test budgets below count reflection, shadow and post-processing passes as well as the main scene. They replace the earlier single-pass targets and are not frame-rate guarantees.
+The M11 quality-first self-test budgets count reflection, cascade, velocity and post passes as well as the main scene. They were raised from M10 to accommodate the extra passes and assets; passing them does **not** establish compliance with the old limits or guarantee a frame rate.
 
 | Per-frame diagnostic | high | mid | low |
 |---|---:|---:|---:|
-| draw calls | 400 | 250 | 200 |
-| triangles submitted across passes | 1.8 M | 750 k | 600 k |
-| materials / textures / shader programs | 40 each | 40 each | 40 each |
+| draw calls | 500 | 350 | 300 |
+| triangles submitted across passes | 3.2 M | 1.5 M | 1.1 M |
+| materials / textures / shader programs | 48 / 56 / 56 | 48 / 56 / 56 | 48 / 56 / 56 |
 
 ## Deploy and layout
 
 `.github/workflows/pages.yml` syntax-checks the game, runs the deterministic Node suite, and publishes `site/` to GitHub Pages when `main` changes. Pages paths must remain relative.
 
 - `src/` — game modules; interfaces are documented in [CONTRACTS.md](CONTRACTS.md).
-- `vendor/three/` — vendored three.js 0.188.0 (MIT; `LICENSE-three.txt`).
+- `vendor/three/` — vendored three.js 0.188.0 and matching CSM/glTF addons (MIT; `LICENSE-three.txt`).
+- `assets/photoscans/` — locally bundled CC0 scan and provenance/license notes.
 - `test/` — Node, DOM, boot and optional browser tests.
 - [PROGRESS.md](PROGRESS.md) and [UNVERIFIED.md](UNVERIFIED.md) — project history, approximations and remaining checks.
