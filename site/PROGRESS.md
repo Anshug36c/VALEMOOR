@@ -97,8 +97,8 @@ after rotating the view stretched and the car could leave the frame.
    a Worker; workers are an M6 option.
 4. **Program ceiling 18, not 14** — shadow depth programs add ~1 per casting
    material; counted separately in selftest t5 detail.
-5. **Docs live in `site/`, not repo root** — repo root belongs to the Android
-   app; the game stays a self-contained folder for Pages upload.
+5. **Detailed game docs live in `site/`** — the game stays a self-contained
+   folder for Pages upload; the root README links to them.
 6. **MSAA instead of SMAA** for high/mid AA. MSAA now sits on the composer's HDR
    target (4×); SMAA is still not added (it needs more addon files).
 7. **Tyre stiffness ×4.5 (≈60–80 kN/rad per axle)** — at 15 kN/rad a 0.4 g
@@ -145,7 +145,7 @@ M5 acceptance numbers. Re-check those against the spec before calling M5 done.
 - [x] node 94/94, DOM all pass, boot smoke all pass on six configurations, eslint clean
 - [ ] visual check on a real GPU (clouds, ground cover, vegetation mix) — not done
 - [ ] request count (50 on mid/high, 40 on low; cap 22) — blocking, not changed
-- [ ] Gradle wrapper for the Android build — not changed
+- [x] Removed the unrelated Android FPS monitor and its Gradle build.
 
 Measured in the jsdom boot run (one frame, default start position):
 

@@ -39,7 +39,7 @@ pushes to `main` that touch `site/**`, and publishes the `site/` folder via
 `actions/deploy-pages`. One-time setup: repo **Settings → Pages → Source →
 GitHub Actions**.
 
-The site is served from `/<user>/<repo>/`, so every path in the code is
+GitHub Pages serves this project from `/<repo>/`, so every path in the code is
 relative — do not introduce a leading `/`.
 
 ## Flags
