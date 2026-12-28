@@ -74,34 +74,47 @@ function elevations(pts, closed) {
   return pts;
 }
 
-/** Cross-section frame: center, horizontal right, up, signed turn rate. */
+/** Cross-section frames with central-difference curvature, including the loop seam. */
 function frames(pts, closed) {
   const n = pts.length;
-  const out = [];
   const UP = new THREE.Vector3(0, 1, 0);
-  let prevAng = null;
+  const tangent = [];
+  const at = (i) => closed ? (i + n) % n : Math.max(0, Math.min(n - 1, i));
   for (let i = 0; i < n; i++) {
-    const p = pts[i];
-    const i0 = closed ? (i - 1 + n) % n : Math.max(0, i - 1);
-    const i1 = closed ? (i + 1) % n : Math.min(n - 1, i + 1);
-    const t = new THREE.Vector3().subVectors(pts[i1], pts[i0]);
+    const t = new THREE.Vector3().subVectors(pts[at(i + 1)], pts[at(i - 1)]);
     t.y = 0;
     if (t.lengthSq() < 1e-8) t.set(1, 0, 0);
-    t.normalize();
+    tangent.push(t.normalize());
+  }
+  return pts.map((p, i) => {
+    const t = tangent[i];
     const right = new THREE.Vector3().crossVectors(t, UP).normalize();
     const up = new THREE.Vector3().crossVectors(right, t).normalize();
-    const ang = Math.atan2(t.z, t.x);
-    let turn = 0;
-    if (prevAng !== null) {
-      let d = ang - prevAng;
-      while (d > Math.PI) d -= Math.PI * 2;
-      while (d < -Math.PI) d += Math.PI * 2;
-      turn = d / SAMPLE_STEP; // radians per metre
-    }
-    prevAng = ang;
-    out.push({ p, t, right, up, turn });
-  }
-  return out;
+    const before = tangent[at(i - 1)], after = tangent[at(i + 1)];
+    const angle = Math.atan2(before.x * after.z - before.z * after.x, before.dot(after));
+    const a = pts[at(i - 1)], b = pts[at(i + 1)];
+    const distance = Math.hypot(b.x - a.x, b.z - a.z) || SAMPLE_STEP;
+    const turn = angle / distance;
+    const bank = Math.max(-0.1, Math.min(0.1, -turn * 34));
+    return { p, t, right, up, turn, bank };
+  });
+}
+
+/** Arc-length-ish sampler over the same elevated frames used by the ribbon. */
+function makeSampler(f, closed) {
+  return (progress) => {
+    const u = closed ? ((progress % 1) + 1) % 1 : Math.max(0, Math.min(1, progress));
+    const p = u * (closed ? f.length : f.length - 1);
+    const i = Math.min(f.length - 1, Math.floor(p));
+    const j = closed ? (i + 1) % f.length : Math.min(i + 1, f.length - 1);
+    const t = p - i;
+    return {
+      position: f[i].p.clone().lerp(f[j].p, t),
+      tangent: f[i].t.clone().lerp(f[j].t, t).normalize(),
+      curvature: THREE.MathUtils.lerp(f[i].turn, f[j].turn, t),
+      bank: THREE.MathUtils.lerp(f[i].bank, f[j].bank, t),
+    };
+  };
 }
 
 /**
@@ -130,7 +143,7 @@ function strip(framesArr, cross, skip, closed) {
       const f = framesArr[i];
       // Banking raises only the outside of the turn; LIFT keeps all of the
       // ribbon above the blended terrain height.
-      const bank = Math.max(-0.1, Math.min(0.1, -f.turn * 34));
+      const bank = f.bank;
       for (const c of cross) {
         const rise = LIFT + c.dy + Math.max(0, bank * c.s);
         _v.copy(f.p).addScaledVector(f.right, c.s).addScaledVector(f.up, rise);
@@ -216,6 +229,14 @@ export function buildRoads(seed) {
   const { loop, spur } = buildCenterlines(seed);
   const loopPts = elevations(sampleCurve(loop, true), true);
   const spurPts = elevations(sampleCurve(spur, false), false);
+  // The separately smoothed open spur must meet the smoothed closed loop.
+  // Feather the height correction over the first 120 m rather than a step.
+  const join = loopPts[Math.round(loopPts.length * 0.62) % loopPts.length].y;
+  const correction = join - spurPts[0].y;
+  for (let i = 0; i < Math.min(40, spurPts.length); i++) {
+    const t = 1 - i / 40;
+    spurPts[i].y += correction * t * t;
+  }
   const loopF = frames(loopPts, true);
   const spurF = frames(spurPts, false);
 
@@ -251,5 +272,8 @@ export function buildRoads(seed) {
   ];
 
   const length = loop.getLength() + spur.getLength();
-  return { geometries, length, curve: loop, centreline: loopPts };
+  return {
+    geometries, length, curve: loop, centreline: loopPts, spurLine: spurPts,
+    sampleLoop: makeSampler(loopF, true), sampleSpur: makeSampler(spurF, false),
+  };
 }

@@ -1,9 +1,12 @@
 // Instanced vegetation and rocks (M3, M8). Three tree species and shrubs placed
-// by altitude, slope and a clumped forest mask, with the road verge kept clear.
+// by altitude, slope and a clumped forest mask, with Poisson-disk spacing,
+// clear road verges and lake shores.
 // Draw calls: broadleaf trunk + canopy, conifer trunk + cones, shrubs, rocks.
 import * as THREE from "three";
-import { heightAt, normalAt, roadInfluenceAt } from "./terrain.js";
+import { heightAt, normalAt, roadInfluenceAt, isWaterAt } from "./terrain.js";
+import { createPoissonGrid } from "./poisson.js";
 import { addFoliageScattering } from "../render/scattering.js";
+import { createWind } from "../render/wind.js";
 
 const VERGE = 0.2; // road influence above this keeps vegetation out (~12 m from centreline)
 const UP = new THREE.Vector3(0, 1, 0);
@@ -34,6 +37,7 @@ function mergeGeos(parts) {
   const out = new THREE.BufferGeometry();
   out.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   out.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  for (let i = 0; i < flat.length; i++) if (flat[i] !== parts[i]) flat[i].dispose();
   return out;
 }
 
@@ -62,11 +66,14 @@ function makeCanopy(detail = 0) { // overlapping lobes give broadleaf trees a fu
 
 function makeConifer() { // three stacked cones, merged into one geometry
   const tiers = [[1.6, 2.6, 2.4], [1.2, 2.2, 3.9], [0.75, 1.7, 5.2]];
-  return mergeGeos(tiers.map(([r, h, y]) => {
+  const parts = tiers.map(([r, h, y]) => {
     const c = new THREE.ConeGeometry(r, h, 7, 1);
     c.translate(0, y, 0);
     return c;
-  }));
+  });
+  const conifer = mergeGeos(parts);
+  parts.forEach((g) => g.dispose());
+  return conifer;
 }
 
 function makeShrub() {
@@ -95,8 +102,8 @@ function instanced(geo, mat, cap, shadow) {
   return m;
 }
 
-export function createProps({ scene, tier, roads = null, scattering = false, sunDir = null }) {
-  const rng = mulberry32(0xa11ce);
+export function createProps({ scene, tier, roads = null, scattering = false, sunDir = null, seed = 0xa11ce }) {
+  const rng = mulberry32(seed);
   const caps = {
     broad: tier === "low" ? 300 : tier === "mid" ? 450 : 600,
     conifer: tier === "low" ? 250 : tier === "mid" ? 380 : 520,
@@ -122,12 +129,18 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
     addFoliageScattering(shrubMat, sunDir, 0.28);
   }
 
+  // Foliage and its shadow depth pass use exactly the same wind uniforms.
+  const wind = createWind();
+  [canopyMat, coniferMat, shrubMat].forEach(wind.attach);
+  const windDepth = wind.attach(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
+
   const broadTrunks = instanced(trunkGeo, barkMat, caps.broad, true);
   const broadCanopies = instanced(canopyGeo, canopyMat, caps.broad, true);
   const coniferTrunks = instanced(coniferTrunkGeo, barkMat, caps.conifer, true);
   const coniferCones = instanced(coniferGeo, coniferMat, caps.conifer, true);
   const shrubs = instanced(shrubGeo, shrubMat, caps.shrub, false);
   const rocks = instanced(rockGeo, rockMat, caps.rock, true);
+  broadCanopies.customDepthMaterial = coniferCones.customDepthMaterial = windDepth;
 
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -136,6 +149,8 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
   const nrm = new THREE.Vector3();
   const col = new THREE.Color();
   const n = { broad: 0, conifer: 0, shrub: 0, rock: 0 };
+  const treeGrid = createPoissonGrid(13);
+  const grids = { broad: treeGrid, conifer: treeGrid, shrub: createPoissonGrid(5.5), rock: createPoissonGrid(6) };
 
   // Shared placement rules. `sample` picks a candidate; `accept` returns false to skip.
   function place(kind, attempts, radius, accept, put) {
@@ -144,10 +159,10 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
       const r = Math.sqrt(rng()) * radius;
       const x = Math.cos(a) * r;
       const z = Math.sin(a) * r;
+      if (isWaterAt(x, z, 3) || roadInfluenceAt(x, z) > VERGE) continue;
       const h = heightAt(x, z);
       normalAt(x, z, nrm);
-      if (roadInfluenceAt(x, z) > VERGE) continue;
-      if (!accept(x, z, h)) continue;
+      if (!accept(x, z, h) || !grids[kind].tryAdd(x, z)) continue;
       put(x, h, z, n[kind]++);
     }
   }
@@ -179,9 +194,10 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
       const dx = b.x - a.x, dz = b.z - a.z, inv = 1 / (Math.hypot(dx, dz) || 1);
       const offset = (rng() < 0.5 ? -1 : 1) * (22 + rng() * 48);
       const x = p.x - dz * inv * offset, z = p.z + dx * inv * offset;
+      if (isWaterAt(x, z, 3) || roadInfluenceAt(x, z) > VERGE) continue;
       const h = heightAt(x, z);
       normalAt(x, z, nrm);
-      if (h > 70 || nrm.y < 0.72 || roadInfluenceAt(x, z) > VERGE || forest(x, z) <= 0.15) continue;
+      if (h > 70 || nrm.y < 0.72 || forest(x, z) <= 0.15 || !treeGrid.tryAdd(x, z)) continue;
       putBroad(x, h, z, n.broad++);
     }
   }
@@ -249,6 +265,13 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
 
   return {
     counts: { trees: n.broad + n.conifer, rocks: n.rock, roadside, ...counts },
-    meshes: all,
+    meshes: all, wind,
+    spacing: { trees: treeGrid.minDistance, shrubs: grids.shrub.minDistance, rocks: grids.rock.minDistance },
+    update(dt) { wind.update(dt); },
+    dispose() {
+      for (const mesh of all) scene.remove(mesh);
+      [trunkGeo, coniferTrunkGeo, canopyGeo, coniferGeo, shrubGeo, rockGeo].forEach((g) => g.dispose());
+      [barkMat, canopyMat, coniferMat, shrubMat, rockMat, windDepth].forEach((mat) => mat.dispose());
+    },
   };
 }

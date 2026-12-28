@@ -173,8 +173,8 @@ export function buildCar(profile) {
   const ht = profile.track / 2;
   const wr = profile.wheelRadius;
   const positions = [
-    [-ht, wr, hw], [ht, wr, hw],   // front L, R
-    [-ht, wr, -hw], [ht, wr, -hw], // rear L, R
+    [-ht, wr, hw], [ht, wr, hw],   // front physics-right, left
+    [-ht, wr, -hw], [ht, wr, -hw], // rear physics-right, left
   ];
   for (let i = 0; i < 4; i++) {
     const pivot = new THREE.Group();
@@ -229,6 +229,7 @@ export function syncCarMesh(car, assembly) {
   g.rotation.z = -car.roll;  // mesh +X is the car's LEFT (forward=+Z), so negate
   const spin = car.wheelSpin;
   for (let i = 0; i < 4; i++) {
+    assembly.wheels[i].position.y = car.wheelRadius + (car.wheelOffsets?.[i] || 0);
     assembly.wheels[i].children[0].rotation.x = spin;
     assembly.wheels[i].children[1].rotation.x = spin;
     // physics δ>0 = front turns right = mesh −Y rotation (mesh right is −X)

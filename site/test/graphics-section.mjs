@@ -43,7 +43,7 @@ export function runGraphicsSection({ ok, THREE, road, chunksMod }) {
   const position = geo?.getAttribute("position"), uv = geo?.getAttribute("uv");
   ok(!!position && position.getX(0) === 600 && position.getZ(0) === 200, "chunks: player cell is built at the correct world position");
   ok(!!uv && uv.count === position.count && Math.abs(uv.getX(0) - 25) < 1e-6, "chunks: world-space texture UVs");
-  const next = chunks.getGeometry("4,1"), rightEdge = Math.sqrt(position.count) - 1;
+  const next = chunks.getGeometry("4,1"), rightEdge = geo.userData.gridSegments;
   ok(!!next && position.getX(rightEdge) === next.getAttribute("position").getX(0) &&
     Math.abs(uv.getX(rightEdge) - next.getAttribute("uv").getX(0)) < 1e-6,
     "chunks: adjacent cells share geometry and UV boundaries");

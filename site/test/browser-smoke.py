@@ -78,6 +78,8 @@ def inspect_page(page):
         scattering: !!g.props.meshes[1].material.userData.scattering,
         particles: !!g.graphics.particles, post: g.post?.info || null,
         depth: !!g.post?.screen?.pass.uniforms.tDepth.value,
+        clouds: g.sky.cloudMode, water: g.water.mode, wind: !!g.props.meshes[1].material.userData.wind,
+        splat: !!g.terrainMat.userData.splat, lakes: g.lakes.length,
       };
     }""")
 
@@ -97,6 +99,9 @@ def check_mask(state, tier, mask, *, no_float=False):
         if mask & (AO | VOLUMETRIC | MOTION):
             check(state["depth"], prefix + ": scene depth bound")
     check(state["floatTargets"] == (not no_float) and state["env"] == (not no_float), prefix + ": environment fallback")
+    check(state["clouds"] == "volume" and state["water"] == "shader" and state["wind"] and state["lakes"] > 0,
+          prefix + ": volumetric clouds, lake shader and wind")
+    check(state["splat"] == bool(mask & MATERIALS), prefix + ": splat material switch")
     expected_shadow = 3 if mask & SOFT_SHADOWS and not no_float else 1
     check(state["shadow"] == expected_shadow, prefix + ": shadow fallback")
 
@@ -179,6 +184,89 @@ def test_pixels(page):
     return result
 
 
+# Compare real framebuffer pixels, not merely shader strings or object names.
+WORLD_TEST = """async () => {
+  const T = await import('three'), g = window.__game, gl = g.renderer.getContext();
+  const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+  const shot = () => {
+    g.sky.follow(g.camera.position);
+    g.water.update(0, g.camera.position);
+    g.renderer.setRenderTarget(null);
+    g.renderer.render(g.scene, g.camera);
+    const pixels = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    return pixels;
+  };
+  const diff = (a, b) => {
+    let pixels = 0, sum = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      const d = Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+      if (d > 2) pixels++;
+      sum += d;
+    }
+    return { pixels, mean: sum / (w * h * 3) };
+  };
+  const previousShadow = g.renderer.shadowMap.autoUpdate;
+  g.renderer.shadowMap.autoUpdate = false;
+  const sky = g.sky.uniforms, oldSun = g.sky.sunDir.clone();
+  g.camera.position.set(g.car.x, g.car.y + 12, g.car.z);
+  g.camera.lookAt(g.car.x + 20, g.car.y + 110, g.car.z + 25);
+  sky.uCloudCover.value = 0; const noCloud = shot();
+  sky.uCloudCover.value = 1; const cloud = diff(noCloud, shot());
+  sky.uCloudCover.value = 0;
+  g.sky.sunDir.set(0.1, 0.45, -0.88).normalize(); const firstAtmosphere = shot();
+  g.sky.sunDir.set(-0.7, 0.68, 0.2).normalize(); const atmosphere = diff(firstAtmosphere, shot());
+  g.sky.sunDir.copy(oldSun); sky.uCloudCover.value = 1;
+
+  const lake = g.lakes[0];
+  g.chunks.update(lake.x, lake.z, 1500);
+  g.camera.position.set(lake.x + 190, lake.y + 85, lake.z + 170);
+  g.camera.lookAt(lake.x, lake.y, lake.z);
+  const lakeMesh = g.water.meshes[0];
+  lakeMesh.visible = false; const noWater = shot();
+  lakeMesh.visible = true; g.water.uniforms.time.value = 0; const water0 = shot();
+  const water = diff(noWater, water0);
+  g.water.uniforms.time.value = 14; const waves = diff(water0, shot());
+  const splatU = g.terrainMat.userData.splat;
+  splatU.uSplatStrength.value = 0; const noSplat = shot();
+  splatU.uSplatStrength.value = 1; const splat = diff(noSplat, shot());
+
+  const matrix = new T.Matrix4(), tree = new T.Vector3(), rotation = new T.Quaternion(), scale = new T.Vector3();
+  g.props.meshes[1].getMatrixAt(0, matrix); matrix.decompose(tree, rotation, scale);
+  g.chunks.update(tree.x, tree.z, 1500);
+  g.camera.position.set(tree.x + 8 * scale.x, tree.y + 5 * scale.y, tree.z + 10 * scale.z);
+  g.camera.lookAt(tree.x, tree.y + 3.8 * scale.y, tree.z);
+  const windU = g.props.wind.uniforms, oldStrength = windU.uWindStrength.value;
+  windU.uWindTime.value = 4.2; windU.uWindStrength.value = 0; const noWind = shot();
+  windU.uWindStrength.value = 1.2; const wind = diff(noWind, shot());
+  windU.uWindStrength.value = oldStrength;
+
+  const t0 = [g.water.uniforms.time.value, windU.uWindTime.value, sky.uTime.value];
+  g.tick(2);
+  const clocks = [g.water.uniforms.time.value > t0[0], windU.uWindTime.value > t0[1], sky.uTime.value > t0[2]];
+  g.camState.mode = 'free'; g.camState.pos.set(1800, 100, -1900); g.tick(1);
+  const s = g.chunks.stats();
+  const stream = { x: s.centerX, z: s.centerZ, expectedX: Math.floor(g.camState.pos.x / 200),
+    expectedZ: Math.floor(g.camState.pos.z / 200), playerX: Math.floor(g.car.x / 200) };
+  g.renderer.shadowMap.autoUpdate = previousShadow;
+  return { cloud, atmosphere, water, waves, splat, wind, clocks, stream,
+    waterMode: g.water.mode, cloudMode: g.sky.cloudMode, gl: gl.getError() };
+}"""
+
+
+def test_procedural_world(page):
+    result = page.evaluate(WORLD_TEST)
+    for effect in ["cloud", "atmosphere", "water", "waves", "splat", "wind"]:
+        check(result[effect]["pixels"] > 100 and result[effect]["mean"] > 0.01,
+              f"{effect} changes rendered pixels ({result[effect]['pixels']})")
+    check(all(result["clocks"]), "water, wind and cloud clocks advance")
+    stream = result["stream"]
+    check(stream["x"] == stream["expectedX"] and stream["z"] == stream["expectedZ"] and
+          stream["x"] != stream["playerX"], "free-fly streams terrain around the camera, not the parked car")
+    check(result["waterMode"] == "shader" and result["cloudMode"] == "volume" and result["gl"] == 0,
+          "procedural shaders render without WebGL errors")
+
+
 def test_drive_and_resize(page):
     driven = page.evaluate("""() => {
       const g = window.__game, x = g.car.x, z = g.car.z;
@@ -222,6 +310,7 @@ def main():
                     if tier == "low" and mask == ALL_FX and not no_float:
                         test_pixels(page)
                         test_drive_and_resize(page)
+                        test_procedural_world(page)
                     if tier == "mid" and mask == ALL_FX:
                         result = page.evaluate(PIXEL_TEST)
                         check(result["ao"]["pixels"] > 100 and result["glError"] == 0, "AO reads depth from the 4x-MSAA target")

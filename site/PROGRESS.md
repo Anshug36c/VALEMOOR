@@ -1,6 +1,15 @@
 # PROGRESS
 
-Current status: 2026-12-28 · build `m9.0` · branch `main`
+Current status: 2026-12-28 · build `m10.0` · branch `main`
+
+## M10 — procedural world
+
+- Replaced the heightfield foundation with seeded gradient Perlin noise and fixed `buildHeightfield(seed)` to use its argument. Reworked spline banking at the loop seam, joined the spur elevation and exposed elevated road samplers.
+- Added bounded per-wheel visual suspension IK, four-layer generated splat mapping, an irregular road-safe carved lake with an animated water shader, and Poisson-disk filtering for vegetation and rocks. Wind animates foliage and its matching shadow pass.
+- Added fixed-step 3-D cloud raymarching and analytic Rayleigh/Mie sky scattering, with guarded shader fallbacks and a cheaper static PMREM cloud layer. Terrain streaming now has LOD skirts, bounded world cells, directional loading priority and free-fly camera following.
+- Deterministic Node suite: **163/163**. Five jsdom boot variants and the DOM suite pass. Chromium/SwiftShader passed low/mid/high self-tests, all individual effect masks, the no-float fallback and framebuffer differences for clouds, atmosphere, water, waves, splat and wind. These tests do not establish physical-GPU or phone performance.
+- `?fx=0` disables optional material effects including splat textures but retains core water, wind and low-step clouds. The 6 ms chunk budget is soft and only terrain is streamed. Local uncached request counts are approximately **50** (`fx=0`) / **60** (full effects), over the historical 22-request target.
+- See [UNVERIFIED.md](UNVERIFIED.md) for the visual/physical approximations, lack of water physics, and real-device checks still needed.
 
 ## M9 — quality-first graphics
 
@@ -11,7 +20,7 @@ Current status: 2026-12-28 · build `m9.0` · branch `main`
 - Added graphics/terrain regression checks and an optional real-WebGL browser suite. Node: **126/126**; jsdom DOM/boot: pass; Chromium SwiftShader: individual masks, pixel changes, HDR readback, driving, resize, 4× MSAA depth and no-float fallback pass. Browser self-test passed on low, mid and high. No physical GPU or real phone was tested.
 - The quality-first self-test counts additional reflection/shadow/post passes and now budgets high 400 draws/1.8 M triangles, mid 250/750 k, low 200/600 k; shader-program cap is 40. These supersede the older budgets below, not measured frame-rate guarantees.
 
-The sections below are **historical milestone notes**; old statements about deferred SSAO, material-only reflections, default flags, budgets or browser availability are superseded by M9. Current limitations are in [UNVERIFIED.md](UNVERIFIED.md).
+The M9 section and sections below are **historical milestone notes**; old statements about terrain, deferred SSAO, material-only reflections, default flags, budgets or browser availability are superseded by M10. Current limitations are in [UNVERIFIED.md](UNVERIFIED.md).
 
 ## Milestones
 

@@ -82,10 +82,11 @@ SUBSTEP_HZ = 240
 createCar(profile, x, z, heading) → Car
 resetCar(car, x, z, heading)
 stepCar(car, input, dt)     // ≤16 substeps of 1/240 s; zero allocations
-alignCar(car, heightFn)     // sets y, pitch (nose-up +), roll (right-up +)
+alignCar(car, heightFn)     // body pose plus four bounded wheel-suspension IK offsets
 input = { throttle 0..1, brake 0..1, steer -1..1, handbrake, nitro }  // booleans/numbers
 Car: x, y, z, heading θ, pitch, roll, vLong, vLat, yawRate, speed, kmh,
-     gear 1..6, rpm 800..11000, steerAngle, wheelSpin, slip 0..1
+     gear 1..6, rpm 800..11000, steerAngle, wheelSpin, slip 0..1,
+     wheelOffsets: Float32Array(4)  // visual vertical joints, [-0.32, 0.40] m
 ```
 Frame: forward = (cos θ, sin θ) on XZ; body right = (−sin θ, cos θ);
 ω > 0 turns right. Bicycle model, linear tyres clamped to μ·Fz, weight transfer,
@@ -96,7 +97,7 @@ aero + rolling drag, steering authority ∝ 1/(1+0.01·v²).
 buildBodyGeometry(profile, lod)     // lod 0|1|2 → BufferGeometry, groups [paint, glass]
 buildWheelGeometry(radius, lod)     // { tire, rim }
 buildCar(profile) → { group, lod: THREE.LOD (3 levels), wheels: Group[4], wheelMeshes, materials }
-syncCarMesh(car, assembly)          // transform + wheel spin/steer from physics state
+syncCarMesh(car, assembly)          // transform, wheel spin/steer and suspension offsets
 ```
 Mesh convention: local +Z = forward, local +X = car's LEFT. Tri caps per LOD:
 12k / 4k / 1.2k (node-tested for all 12 cars).
@@ -236,14 +237,16 @@ createRenderer(canvas, tier, { softShadows=false }?) → { renderer, size:{w,h,d
 
 ## src/render/sky.js
 ```js
-createSky(renderer, scene) → {
-  update(),                        // bakes env when dirty
+createSky(renderer, scene, { tier='high' }?) → {
+  update(dt=0),                    // advances cloud time; bakes env only when dirty
+  follow(cameraPosition),          // keeps dome and ray origin on the viewing camera
   setSun(elevationRad, azimuthRad),
-  sunDir: Vector3, sunColor: Color, sunIntensity: number,
+  sunDir: Vector3, sunColor: Color, sunIntensity: number, uniforms, dome,
+  cloudMode: 'volume'|'layer'|'plain', cloudSteps: number,
   hdrSupported: boolean, envTexture: Texture|null, dispose()
 }
 ```
-Two materials share uniforms: display (tonemapped) + env (raw, for an HDR PMREM bake when float targets are supported). Without float targets, the visible procedural sky remains but `envTexture` is null. Value-noise clouds and a bright HDR sun light the sky. The shader is checked with `shaderCompiles`; on failure it falls back to a plain gradient. Golden-hour default: el 0.24 rad, az 3.7 rad.
+The visible dome combines analytic Rayleigh/Mie scattering with a raymarched 3-D cloud slab (4/6/9 steps for low/mid/high). The raw HDR environment bake uses a cheaper 2-D cloud approximation and is not continuously rebaked as clouds move. Without float targets, `envTexture` is null. Failed shaders fall back from volume → layer → plain sky. Default sun: el 0.24 rad, az 3.7 rad.
 
 ## src/render/post.js
 ```js
@@ -270,65 +273,82 @@ Texel-snapped follow camera. One cascade (deviation — see UNVERIFIED.md).
 buildNoiseField(size=256, seed=1) → Float32Array
 createSurfaceMaps({ size=256, seed=1, anisotropy=1, kind='terrain' }) → { color, normal, roughness, dispose() }
 createGraphics({ renderer, scene, camera, tier, bits, seed }) → {
-  terrainMaps, asphaltMaps, particles, reflection, attachRoad(road), update(dt,car), renderReflection(car), dispose()
+  terrainMaps, asphaltMaps, splatMaps, particles, reflection, attachRoad(road), update(dt,car), renderReflection(car), dispose()
 }
 createRoadReflection({ renderer, scene, camera, road, tier }) → { render(car), resize(), target, uniforms, dispose() }
 createParticles({ scene, tier, seed }) → { points, update(dt,car), resize(height,dpr), capacity, active, dispose() }
 addFoliageScattering(material, sunDirection, strength?) → uniforms
+createSplatMaps({ size=128, seed=1, anisotropy=1 }) → { grass, soil, rock, snow, dispose() }
+applySplatMapping(material, maps) → uniforms
+createWind({ strength=0.38, direction=[0.86,0.51] }?) → { uniforms, attach(material), update(dt) }
+createWater({ scene, renderer, lakes, sky }) → { meshes, lakes, mode, uniforms, update(dt,cameraPosition), dispose() }
 createScreenController({ ShaderPass, camera, sunDir, sunColor, bits }) → { pass, prepare(), finish(), resize(width,height,dpr) }
 ```
-Respectively implemented in `surface-maps.js`, `enhancements.js`, `reflection.js`, `particles.js`, `scattering.js` and `screen-fx.js`. Screen effects and foliage transmission are real-time approximations; the reflection is local to a horizontal plane near the car.
+Implemented in `surface-maps.js`, `enhancements.js`, `reflection.js`, `particles.js`, `scattering.js`, `splat.js`, `wind.js`, `water.js` and `screen-fx.js`. Splatting blends four generated colour textures by vertex masks (effect bit 16); wind shares a clock and vertex deformation with the foliage shadow depth pass. Water uses a sky/sun approximation rather than a scene reflection, and falls back to a standard material if its shader fails. Screen effects and foliage transmission are approximations; the road reflection is local to a horizontal plane near the car.
 
 ## src/world/terrain.js
 ```js
 WORLD_SIZE = 6000                    // XZ ∈ [-3000, 3000]
-initTerrain(seed)
-buildHeightfield(seed) → Float32Array(COARSE²)   // pure, deterministic
-heightAt(x, z) → number              // coarse + detail + road blend
-baseHeight(x, z) → number            // pre-road (for spline elevation)
+initTerrain(seed)                    // replaces the heightfield and clears road/lake fields
+buildHeightfield(seed) → Float32Array(COARSE²)   // uses explicit seed; deterministic
+perlin2(x, z, seed=1) → number       // gradient Perlin with quintic fade
+vnoise(x, z, seed) → number          // value noise retained for masks
+heightAt(x, z) → number              // terrain + road blend + carved lake bed
+baseHeight(x, z) → number            // pre-road/pre-lake (for spline elevation)
 normalAt(x, z, out?) → Vector3
-colorAt(h, ny, x, z, out) → Color   // M8 ground cover: forest floor, meadow, dry patches, valley soil, rock, snow
-roadInfluenceAt(x, z) → 0..1         // raw road field, used by props for verge clearance
-heightHash() → string                // determinism probe (selftest t11)
-setRoadField({ res, cell, inf, hgt })  // called by roads.buildRoads
-getTerrainSeed(), isReady(), vnoise(x, z, s)
+colorAt(h, ny, x, z, out) → Color
+splatWeights(h, ny, x, z, out?) → Float32Array(4)  // grass, soil, rock, snow; sums to 1
+roadInfluenceAt(x, z) → 0..1
+setRoadField({ res, cell, inf, hgt })
+setWaterBodies(lakes), getWaterBodies(), isWaterAt(x, z, padding=0)
+lakeShape(angle, phase=0), lakeRadial(lake, x, z, padding=0)
+heightHash() → string; getTerrainSeed(); isReady()
 ```
+
+## src/world/lakes.js
+```js
+chooseLakes(roads, seed=1, sampleHeight=baseHeight) → Lake[]
+configureLakes(roads, seed=1) → Lake[]    // also calls setWaterBodies
+// Lake = { x, z, rx, rz, phase, y, depth, roadDistance }
+```
+A deterministic site is chosen near but clear of the loop and spur. The terrain module carves its bed; no water physics is applied.
 
 ## src/world/chunks.js
 ```js
 CHUNK = 200
-createChunks({ scene, material, tier, seed }) → {
-  update(camX, camZ, budgetMs) → stats,   // builds ≤ budgetMs per call
-  stats() → { loaded, generated, queue },
+createChunks({ scene, material, tier, seed, initialX=0, initialZ=0 }) → {
+  update(x, z, budgetMs, velocity?) → stats,  // soft budget, velocity {x,z} biases order
+  stats() → { loaded, generated, queue, evicted, lodRebuilt, centerX, centerZ },
   keys() → string[], count(), getGeometry(key) → BufferGeometry|null,
-  totalGenerated(), forceCenter(x, z)
+  getLevel(key) → number|null, totalGenerated(), forceCenter(), dispose()
 }
 ```
-Levels by distance: <260 m seg40 · <540 m seg20 · else seg10.
-Radius: high 4 · mid/low 3. Geometry depends only on (cx, cz); keys are world-space cells (`floor(x/CHUNK)`), and terrain UVs tile continuously in world space.
+Levels by distance: <260 m seg40 · <540 m seg20 · else seg10. Radius: high 4 · mid/low 3. Cell keys are world-space `floor(x/CHUNK)` and are bounded to the 6 km world. Geometry depends on the current seeded terrain, road and lake fields as well as the key. UVs are world-aligned; vertices carry four splat weights; edge skirts conceal different-LOD gaps. Main streams around the car in drive mode and the camera in free mode. `budgetMs` cannot interrupt a single synchronous build.
 
 ## src/world/roads.js
 ```js
 buildRoads(seed) → {
-  geometries: [road, edgeL, edgeR, dash, kerbR, kerbL, shoulder],  // BufferGeometry[] (M8: shoulder added)
-  length: number, curve: CatmullRomCurve3, centreline: Vector3[]
+  geometries: [road, edgeL, edgeR, dash, kerbR, kerbL, shoulder],
+  length: number, curve: CatmullRomCurve3, centreline: Vector3[], spurLine: Vector3[],
+  sampleLoop(t), sampleSpur(t) → { position, tangent, curvature, bank }
 }
 ```
-Side effect: rasterises the terrain road field (calls setRoadField).
-Layers are world-space, one draw call each; markings use polygonOffset.
+Side effect: rasterises the terrain road field. Samplers interpolate elevated frames; the loop wraps, the spur clamps. Curvature-derived banking is continuous at the loop seam and the spur's elevation is blended to its loop junction.
 
-## src/world/props.js
+## src/world/poisson.js and props.js
 ```js
-createProps({ scene, tier, roads=null, scattering=false, sunDir=null }) → {
-  counts:{trees,rocks,roadside,broad,conifer,shrub,rock}, meshes:[]
+createPoissonGrid(minDistance) → { minDistance, size, tryAdd(x,z) → boolean }
+createProps({ scene, tier, roads=null, scattering=false, sunDir=null, seed=0xa11ce }) → {
+  counts:{trees,rocks,roadside,broad,conifer,shrub,rock}, meshes:[],
+  spacing:{trees,shrubs,rocks}, wind, update(dt), dispose()
 }
 ```
-Broadleaf, conifer and shrub instances follow altitude, slope and a clumped forest mask. When roads are provided, part of the broadleaf budget is placed in roadside groves; road influence > 0.2 remains clear. Caps per tier: broad 300/450/600, conifer 250/380/520, shrub 500/800/1100, rock 140/260 (low/mid/high).
+Random dart candidates follow altitude, slope and forest/roadside masks; a spatial hash rejects points closer than each group's Poisson radius. Broadleaf and conifers share one tree grid; shrubs and rocks have separate grids. Road verges and lakes remain clear. Foliage and its custom depth material share wind uniforms. Caps per tier: broad 300/450/600, conifer 250/380/520, shrub 500/800/1100, rock 140/260 (low/mid/high).
 
 ## src/main.js (entry)
 Boots the scene, exposes `window.__game`:
 ```js
-{ BUILD, tier, scene, camera, renderer, loop, chunks, roads, props, sky, input,
+{ BUILD, tier, scene, camera, renderer, loop, chunks, roads, props, lakes, water, terrainMat, sky, input,
   diag, camState, sound, economy, traffic, hud, menu, touch,
   driver, car, assembly, profile, attract, spawn,      // getters follow the live driver
   fxBits, graphics, post,                              // post = composer or null until attached

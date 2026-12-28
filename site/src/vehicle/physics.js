@@ -27,6 +27,8 @@ export function createCar(profile, x = 0, z = 0, heading = 0) {
     vLong: 0, vLat: 0, yawRate: 0,
     y: 0, pitch: 0, roll: 0,
     steerAngle: 0, wheelSpin: 0, rpm: 800,
+    // One vertical suspension degree of freedom per wheel, allocated once.
+    wheelOffsets: new Float32Array(4),
     speed: 0,        // signed forward speed (m/s)
     kmh: 0, gear: 1,
     ax: 0, ay: 0,    // last acceleration (for weight transfer + audio load)
@@ -41,6 +43,7 @@ export function resetCar(car, x, z, heading) {
   car.speed = 0; car.kmh = 0; car.gear = 1; car.rpm = 800;
   car.ax = 0; car.ay = 0; car.slip = 0;
   car.steerAngle = 0; car.wheelSpin = 0;
+  car.wheelOffsets.fill(0);
 }
 
 function clamp(v, lo, hi) {
@@ -140,20 +143,31 @@ export function stepCar(car, inp, dt) {
   for (let i = 0; i < n; i++) substep(car, inp, h);
 }
 
-/**
- * Ground-align: y, pitch (nose-up +), roll (right-up +) from height samples.
- * heightFn(x, z) → metres. Called once per frame — not per substep.
- */
+// Solve a wheel's local-Y suspension joint so its centre is one radius above
+// the sampled ground after the body's YXZ rotation. Travel limits prevent
+// wild extensions; this is visual kinematic IK, not a force-based suspension.
+function wheelIK(ground, car, localX, localZ, cp, sp, cr, sr) {
+  const pivotY = ((ground + car.wheelRadius - car.y - sp * localZ) / cp + sr * localX) / cr;
+  return clamp(pivotY - car.wheelRadius, -0.32, 0.40);
+}
+
+/** Align the body from four contact points, then solve each wheel joint. */
 export function alignCar(car, heightFn) {
-  const hw = car.wheelbase * 0.5;
-  const ht = car.track * 0.5;
-  const cosH = Math.cos(car.heading);
-  const sinH = Math.sin(car.heading);
-  const hF = heightFn(car.x + cosH * hw, car.z + sinH * hw);
-  const hB = heightFn(car.x - cosH * hw, car.z - sinH * hw);
-  const hR = heightFn(car.x - sinH * ht, car.z + cosH * ht); // right = (-sin, cos)
-  const hL = heightFn(car.x + sinH * ht, car.z - cosH * ht);
-  car.y = (hF + hB + hR + hL) * 0.25;
-  car.pitch = Math.atan2(hF - hB, car.wheelbase);
-  car.roll = Math.atan2(hR - hL, car.track);
+  const hw = car.wheelbase * 0.5, ht = car.track * 0.5;
+  const c = Math.cos(car.heading), s = Math.sin(car.heading);
+  // Mesh local -X is the car's physics-right side; order matches body.js.
+  const fr = heightFn(car.x + c * hw - s * ht, car.z + s * hw + c * ht);
+  const fl = heightFn(car.x + c * hw + s * ht, car.z + s * hw - c * ht);
+  const br = heightFn(car.x - c * hw - s * ht, car.z - s * hw + c * ht);
+  const bl = heightFn(car.x - c * hw + s * ht, car.z - s * hw - c * ht);
+  car.y = (fr + fl + br + bl) * 0.25;
+  car.pitch = Math.atan2(fr + fl - br - bl, 2 * car.wheelbase);
+  car.roll = Math.atan2(fr + br - fl - bl, 2 * car.track);
+  const cp = Math.max(0.1, Math.cos(car.pitch)), sp = Math.sin(car.pitch);
+  const cr = Math.max(0.1, Math.cos(car.roll)), sr = Math.sin(car.roll);
+  const offsets = car.wheelOffsets;
+  offsets[0] = wheelIK(fr, car, -ht, hw, cp, sp, cr, sr);
+  offsets[1] = wheelIK(fl, car, ht, hw, cp, sp, cr, sr);
+  offsets[2] = wheelIK(br, car, -ht, -hw, cp, sp, cr, sr);
+  offsets[3] = wheelIK(bl, car, ht, -hw, cp, sp, cr, sr);
 }

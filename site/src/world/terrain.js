@@ -1,6 +1,5 @@
-// Heightfield: seeded value-noise base + thermal erosion pass, then a
-// road-field blend so splines carve through cleanly (P.5, M2 acceptance).
-// Everything is deterministic for a given seed (selftest t11).
+// Seeded gradient-Perlin terrain, thermal erosion, spline-road blending and
+// shallow lake basins. All sampling is deterministic for a given world seed.
 import * as THREE from "three";
 
 export const WORLD_SIZE = 6000; // metres, XZ in [-3000, 3000]
@@ -10,13 +9,42 @@ const CELL = WORLD_SIZE / (COARSE - 1);
 let seed = 1;
 let coarse = null; // Float32Array COARSE² after erosion
 let field = null; // { res, cell, inf, hgt } road influence, set by roads.js
+let waterBodies = []; // elliptical basins, configured after the roads
 
 // ---- deterministic noise -------------------------------------------------
-function hashi(ix, iz, s) {
+function hashInt(ix, iz, s) {
   let h = Math.imul(ix | 0, 374761393) ^ Math.imul(iz | 0, 668265263) ^ Math.imul(s | 0, 2147483647);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
-  h ^= h >>> 16;
-  return (h >>> 0) / 4294967296;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+function hashi(ix, iz, s) { return hashInt(ix, iz, s) / 4294967296; }
+
+// Improved 2-D Perlin noise: lattice gradients, dot products, and the quintic
+// fade (not interpolated random values). The hash avoids a seed-global table.
+function gradient(ix, iz, x, z, s) {
+  switch (hashInt(ix, iz, s) & 7) {
+    case 0: return x;
+    case 1: return -x;
+    case 2: return z;
+    case 3: return -z;
+    case 4: return (x + z) * 0.7071067811865476;
+    case 5: return (x - z) * 0.7071067811865476;
+    case 6: return (-x + z) * 0.7071067811865476;
+    default: return (-x - z) * 0.7071067811865476;
+  }
+}
+
+export function perlin2(x, z, s = 1) {
+  const ix = Math.floor(x), iz = Math.floor(z);
+  const fx = x - ix, fz = z - iz;
+  const u = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+  const v = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
+  const a = gradient(ix, iz, fx, fz, s);
+  const b = gradient(ix + 1, iz, fx - 1, fz, s);
+  const c = gradient(ix, iz + 1, fx, fz - 1, s);
+  const d = gradient(ix + 1, iz + 1, fx - 1, fz - 1, s);
+  return Math.max(-1, Math.min(1, (a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v) * 1.4142135623730951));
 }
 
 export function vnoise(x, z, s) {
@@ -31,7 +59,7 @@ export function vnoise(x, z, s) {
 function fbm(x, z, oct, s) {
   let sum = 0, amp = 1, norm = 0, f = 1;
   for (let i = 0; i < oct; i++) {
-    sum += vnoise(x * f, z * f, s + i * 131) * amp;
+    sum += (0.5 + 0.5 * perlin2(x * f, z * f, s + i * 131)) * amp;
     norm += amp;
     amp *= 0.5;
     f *= 2.03;
@@ -42,7 +70,7 @@ function fbm(x, z, oct, s) {
 function ridged(x, z, oct, s) {
   let sum = 0, amp = 1, norm = 0, f = 1;
   for (let i = 0; i < oct; i++) {
-    const n = 1 - Math.abs(vnoise(x * f, z * f, s + i * 197) * 2 - 1);
+    const n = 1 - Math.abs(perlin2(x * f, z * f, s + i * 197));
     sum += n * n * amp;
     norm += amp;
     amp *= 0.52;
@@ -57,12 +85,12 @@ function smoothstep(a, b, v) {
 }
 
 // ---- base shape (pre-road) ----------------------------------------------
-function baseShape(x, z) {
+function baseShape(x, z, worldSeed) {
   const d = Math.hypot(x, z);
-  const hills = (fbm(x / 780, z / 780, 5, seed) - 0.5) * 30;
-  const wob = (vnoise(x / 520, z / 520, seed + 9) - 0.5) * 700;
+  const hills = (fbm(x / 780, z / 780, 5, worldSeed) - 0.5) * 42;
+  const wob = perlin2(x / 520, z / 520, worldSeed + 9) * 350;
   const mask = smoothstep(1350, 2650, d + wob); // valley floor → mountain ring
-  const mtn = ridged(x / 1500, z / 1500, 4, seed + 3);
+  const mtn = ridged(x / 1500, z / 1500, 4, worldSeed + 3);
   const bowl = -smoothstep(2400, 900, d) * 6; // gentle central basin
   return 6 + hills + bowl + mtn * mtn * 260 * mask;
 }
@@ -73,7 +101,7 @@ export function buildHeightfield(s) {
   for (let iz = 0; iz < COARSE; iz++) {
     const z = -WORLD_SIZE / 2 + iz * CELL;
     for (let ix = 0; ix < COARSE; ix++) {
-      grid[iz * COARSE + ix] = baseShape(-WORLD_SIZE / 2 + ix * CELL, z);
+      grid[iz * COARSE + ix] = baseShape(-WORLD_SIZE / 2 + ix * CELL, z, s | 0);
     }
   }
   thermalErode(grid, 10, 2.6, CELL);
@@ -121,8 +149,8 @@ function sampleCoarse(x, z) {
 }
 
 function detail(x, z) {
-  return (vnoise(x / 15, z / 15, seed + 21) - 0.5) * 1.15 +
-         (vnoise(x / 4.5, z / 4.5, seed + 22) - 0.5) * 0.34;
+  return perlin2(x / 15, z / 15, seed + 21) * 0.575 +
+         perlin2(x / 4.5, z / 4.5, seed + 22) * 0.17;
 }
 
 /** Height before the road field is applied — used to lay the road spline. */
@@ -169,13 +197,50 @@ function roadHeight(x, z) {
          field.hgt[i + r] * (1 - fx) * fz + field.hgt[i + r + 1] * fx * fz;
 }
 
+// Shared shoreline function keeps the carved bed, water mesh and scatter
+// exclusion aligned. Angles are measured in the lake's elliptical space.
+export function lakeShape(angle, phase = 0) {
+  return 1 + 0.075 * Math.sin(3 * angle + phase) + 0.045 * Math.sin(5 * angle - phase * 0.7) +
+    0.02 * Math.sin(7 * angle + phase * 0.3);
+}
+export function lakeRadial(lake, x, z, padding = 0) {
+  const dx = (x - lake.x) / Math.max(1, lake.rx + padding);
+  const dz = (z - lake.z) / Math.max(1, lake.rz + padding);
+  return Math.hypot(dx, dz) / lakeShape(Math.atan2(dz, dx), lake.phase || 0);
+}
+
 /** Final world height: coarse + detail, blended to the road where present. */
 export function heightAt(x, z) {
-  const h = baseHeight(x, z);
-  if (!field) return h;
-  const w = roadBlend(x, z);
-  return w > 0 ? h + (roadHeight(x, z) - h) * w : h;
+  let h = baseHeight(x, z);
+  const road = field ? roadBlend(x, z) : 0;
+  if (road > 0) h += (roadHeight(x, z) - h) * road;
+  // A smooth, cut-only basin preserves the original terrain and never carves
+  // through a road. The water surface itself is a separate visual mesh.
+  if (road < 1) for (const lake of waterBodies) {
+    if (Math.abs(x - lake.x) > lake.rx * 1.3 || Math.abs(z - lake.z) > lake.rz * 1.3) continue;
+    const d = lakeRadial(lake, x, z);
+    if (d >= 1.12) continue;
+    const floor = lake.y - lake.depth * Math.max(0, 1 - d * d);
+    const blend = (1 - smoothstep(0.84, 1.12, d)) * (1 - road);
+    h += (Math.min(h, floor) - h) * blend;
+  }
+  return h;
 }
+
+/** True inside a lake footprint, optionally expanded in metres. */
+export function isWaterAt(x, z, padding = 0) {
+  for (const lake of waterBodies) {
+    if (Math.abs(x - lake.x) > (lake.rx + padding) * 1.15 || Math.abs(z - lake.z) > (lake.rz + padding) * 1.15) continue;
+    if (lakeRadial(lake, x, z, padding) <= 1) return true;
+  }
+  return false;
+}
+
+export function setWaterBodies(bodies) {
+  waterBodies = (bodies || []).map((b) => ({ ...b }));
+}
+
+export function getWaterBodies() { return waterBodies; }
 
 export function normalAt(x, z, out) {
   const e = 2;
@@ -209,9 +274,31 @@ export function colorAt(h, ny, x, z, out) {
   return out;
 }
 
+/** Four normalised terrain splat weights: grass, soil, rock and snow. */
+export function splatWeights(h, ny, x, z, out = new Float32Array(4)) {
+  const snow = smoothstep(120, 195, h) * smoothstep(0.52, 0.82, ny);
+  const rock = (1 - snow) * smoothstep(0.92, 0.62, ny);
+  let shore = 0;
+  for (const lake of waterBodies) {
+    if (Math.abs(x - lake.x) > lake.rx * 1.45 || Math.abs(z - lake.z) > lake.rz * 1.45) continue;
+    const d = lakeRadial(lake, x, z);
+    shore = Math.max(shore, 1 - smoothstep(0.02, 0.22, Math.abs(d - 1)));
+  }
+  const patches = smoothstep(0.53, 0.78, vnoise(x / 95, z / 95, seed + 61));
+  const low = smoothstep(12, 0, h) * 0.28;
+  const soil = (1 - snow - rock) * Math.min(0.9, 0.12 + patches * 0.46 + low + shore * 0.62);
+  out[0] = Math.max(0, 1 - snow - rock - soil);
+  out[1] = soil;
+  out[2] = rock;
+  out[3] = snow;
+  return out;
+}
+
 // ---- lifecycle -----------------------------------------------------------
 export function initTerrain(s) {
   seed = s | 0;
+  field = null;
+  waterBodies = [];
   coarse = buildHeightfield(seed);
 }
 

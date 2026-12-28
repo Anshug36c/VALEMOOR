@@ -14,18 +14,24 @@ python3 -m http.server 8080
 # Open http://localhost:8080/
 ```
 
+## Procedural world
+
+- **Terrain:** seeded gradient-Perlin noise and thermal erosion. The same seed produces the same heightfield; different seeds produce different terrain.
+- **Roads:** Catmull–Rom loop and spur, sampled into an elevated, banked ribbon with shoulders and markings. The spur joins the loop and terrain blends to the route.
+- **Wheel IK:** each player wheel has a bounded vertical suspension joint aimed at the ground under it. This is visual kinematics, not force-based suspension or a tyre-contact simulation.
+- **Splat mapping:** grass, soil, rock and snow textures are blended using per-vertex terrain weights from slope, height and shoreline. This is part of effect bit 16; vertex colours remain as the fallback.
+- **Water:** a road-safe, irregular lake basin with animated ripples, Fresnel, sky/sun colour and a shoreline fade. Water is visual only: cars drive on the bed and can appear submerged; there is no buoyancy or dynamic scene reflection.
+- **Vegetation:** deterministic Poisson-disk filtering enforces minimum spacing for trees (shared across species), shrubs and rocks. Road verges and water are kept clear. A wind shader moves foliage and its shadow.
+- **Sky:** the visible cloud layer raymarches a moving 3-D density field with 4/6/9 steps on low/mid/high; the sky uses an analytic Rayleigh/Mie scattering approximation and HDR sun. Environment lighting uses a cheaper, static 2-D cloud approximation until the sun is rebaked. Failed sky/water shaders fall back to simpler materials.
+- **Streaming:** 200 m terrain chunks use distance LOD, crack-hiding skirts, bounded eviction and forward-prioritised loading. Streaming follows the car while driving and the camera in free-fly mode. Roads and vegetation remain globally instanced rather than chunk-streamed.
+
 ## Graphics
 
-The default is the **high** quality tier with all effects enabled, even on slower devices. The upgrade includes:
+The default is the **high** quality tier with all effects enabled, even on slower devices. In addition to the world systems above, the renderer uses generated normal and roughness maps, HDR environment lighting, filtered soft shadows, screen-space ambient occlusion, a local planar wet-road reflection, foliage transmission, tyre particles, sun shafts, camera-motion blur, bloom and colour grading.
 
-- Seeded procedural noise and generated colour, normal and roughness maps on terrain and asphalt.
-- A procedural HDR sky baked into environment lighting, with clouds and an HDR sun; no photographic HDRI is used.
-- Filtered soft shadows, screen-space ambient occlusion, and a local planar reflection for the wet road.
-- A foliage transmission approximation, pooled tyre particles, screen-space sun shafts, camera-motion blur, bloom and colour grading.
+These are real-time approximations, not path tracing: foliage scattering is a thin-surface effect; sun shafts and ambient occlusion are screen-space; motion blur follows the camera rather than individual objects; and the road reflection uses a horizontal plane near the car, fading on curved or banked road sections. Without floating-point render targets, the visible sky and direct lights remain, with LDR post-processing and PCF shadows instead of HDR environment lighting and VSM shadows. See [UNVERIFIED.md](UNVERIFIED.md).
 
-These are real-time approximations, not path tracing: foliage scattering is a thin-surface effect; sun shafts and ambient occlusion are screen-space; motion blur follows the camera rather than individual objects; and the road reflection uses a horizontal plane near the car, fading on curved or banked road sections. On browsers without floating-point render targets, the game uses a visible non-HDR sky with direct lighting, LDR post-processing and PCF shadows instead of HDR environment lighting and VSM shadows. See [UNVERIFIED.md](UNVERIFIED.md).
-
-For a lighter fallback, use **`?q=low&fx=0`**. `?q=auto` opts into hardware-based tier selection; it does not disable effects. Mid/high use 4× MSAA in the composer; low uses no composer MSAA. Performance depends substantially on the device and resolution.
+For a lighter fallback, use **`?q=low&fx=0`**. This disables optional effects including splat textures, but the core lake, wind and low-step clouds remain. `?q=auto` opts into hardware-based tier selection; it does not disable effects. Mid/high use 4× MSAA in the composer; low uses no composer MSAA. Chunk generation remains on the main thread; its 6 ms update budget is soft because a single build cannot be interrupted. Performance depends substantially on the device and resolution.
 
 ## Controls
 
@@ -54,7 +60,7 @@ Combine effect bits by adding their values. `?fx=0` disables optional effects; f
 | 2 | post composer / HDR output and MSAA where supported |
 | 4 | wet road material |
 | 8 | colour grading |
-| 16 | procedural terrain and road colour, normal and roughness maps |
+| 16 | procedural terrain and road colour, normal and roughness maps, including terrain splat layers |
 | 32 | screen-space ambient occlusion |
 | 64 | local planar road reflection |
 | 128 | foliage transmission / subsurface approximation |
@@ -88,7 +94,7 @@ NODE_PATH=/tmp/valemoor-test/node_modules node --import ./site/test/boot-registe
 # Optional: BOOT_QS='?q=low&fx=0&audio=0' for the direct-render path
 ```
 
-Optional real-WebGL integration tests use Python Playwright and Chromium. By default they use SwiftShader (software rendering); `--hardware` requests the normal GPU path. The extended run checks every individual effect mask.
+Optional real-WebGL integration tests use Python Playwright and Chromium. By default they use SwiftShader (software rendering); `--hardware` requests the normal GPU path. The extended run checks every individual effect mask. Framebuffer tests compare cloud, atmosphere, water, wave, splat and wind effects, and exercise free-fly streaming.
 
 ```sh
 python3 -m pip install playwright

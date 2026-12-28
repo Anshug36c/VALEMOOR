@@ -118,6 +118,22 @@ export async function runSelfTests(g) {
     return `mask ${bits}, ${g.post ? "composer ready" : "direct render"}`;
   });
 
+  t("procedural-world", "terrain layers, lake, wind, sky and wheel IK", () => {
+    assert(g.lakes.length > 0 && g.water.meshes.length === g.lakes.length, "lake surface missing");
+    assert(["shader", "standard-fallback"].includes(g.water.mode), "invalid water fallback");
+    assert(["volume", "layer", "plain"].includes(g.sky.cloudMode), "invalid sky fallback");
+    assert(g.sky.dome.position.distanceTo(g.camera.position) < 0.01, "sky does not follow camera");
+    assert(g.props.meshes[1].material.userData.wind && g.props.meshes[1].customDepthMaterial?.userData.wind,
+      "wind or matching shadow deformation missing");
+    assert(g.car.wheelOffsets.length === 4 && [...g.car.wheelOffsets].every((v) => Number.isFinite(v) && v >= -0.321 && v <= 0.401),
+      "wheel suspension IK invalid");
+    const k = `${g.chunks.stats().centerX},${g.chunks.stats().centerZ}`;
+    const geo = g.chunks.getGeometry(k);
+    assert(geo?.getAttribute("splatWeights") && geo.userData.skirtDepth > 0, "chunk splat masks or LOD skirts missing");
+    if (g.fxBits & FX.MATERIALS) assert(g.terrainMat.userData.splat && g.graphics.splatMaps, "splat material missing");
+    return `water ${g.water.mode}, clouds ${g.sky.cloudMode} (${g.sky.cloudSteps} steps)`;
+  });
+
   // t6 — chunk streaming stays bounded across 20 teleports
   t("t6", "chunk streaming: bounded, unique, queue drains", () => {
     const maxLoaded = (2 * (g.tier === "high" ? 4 : 3) + 1) ** 2 + 6;
@@ -189,15 +205,17 @@ export async function runSelfTests(g) {
   await tAsync("t11", "determinism: seed → identical heightfield", async () => {
     const a = buildHeightfield(20261224);
     const b = buildHeightfield(20261224);
+    const different = buildHeightfield(20261225);
     assert(a.length === b.length, "length mismatch");
     for (let i = 0; i < a.length; i++) {
       if (a[i] !== b[i]) throw new Error(`grid diverges at ${i}: ${a[i]} vs ${b[i]}`);
     }
+    assert(a.some((v, i) => v !== different[i]), "different seed produced the same heightfield");
     const h1 = heightHash();
     const h2 = heightHash();
     assert(h1 === h2, "heightHash not stable");
     assert(isReady(), "terrain not ready");
-    return `grid ${a.length} cells identical, hash ${h1}`;
+    return `same-seed grid ${a.length} cells identical, different seed differs, hash ${h1}`;
   });
 
   function tAsync(id, label, fn) {

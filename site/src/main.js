@@ -7,11 +7,14 @@ import { createCameraRig } from "./core/camera.js";
 import { createEconomy } from "./core/economy.js";
 import { detectTier, createRenderer } from "./render/renderer.js";
 import { createSky } from "./render/sky.js";
+import { createWater } from "./render/water.js";
+import { applySplatMapping } from "./render/splat.js";
 import { createShadows } from "./render/shadows.js";
 import { createGraphics } from "./render/enhancements.js";
 import { initTerrain, heightAt, getTerrainSeed } from "./world/terrain.js";
 import { createChunks } from "./world/chunks.js";
 import { buildRoads } from "./world/roads.js";
+import { configureLakes } from "./world/lakes.js";
 import { createProps } from "./world/props.js";
 import { addRoadMeshes } from "./world/roadmesh.js";
 import { parseFx, createPost, FX, NEEDS_COMPOSER } from "./render/post.js";
@@ -25,7 +28,7 @@ import { createMenu } from "./ui/menu.js";
 import { createTouch } from "./ui/touch.js";
 import { runSelfTests } from "./core/selftest.js";
 
-const BUILD = "m9.0";
+const BUILD = "m10.0";
 const SEED = 20261224;
 const TRAFFIC_BY_TIER = { high: 10, mid: 7, low: 4 };
 
@@ -72,7 +75,7 @@ async function boot() {
   camera.position.set(0, 60, 260);
 
   stage("Baking sky lighting…", 26);
-  const sky = createSky(renderer, scene);
+  const sky = createSky(renderer, scene, { tier });
 
   // lights: hemisphere fill + the sun (shadow-casting)
   const hemi = new THREE.HemisphereLight(0x9dbbe0, 0x50603c, 0.55);
@@ -88,9 +91,12 @@ async function boot() {
 
   stage("Laying roads…", 55);
   const roads = buildRoads(SEED);
+  stage("Carving lakes…", 61);
+  const lakes = configureLakes(roads, SEED);
+  const water = createWater({ scene, renderer, lakes, sky });
 
   stage("Growing forests…", 68);
-  const props = createProps({ scene, tier, roads, scattering: !!(fxBits & FX.SSS), sunDir: sky.sunDir });
+  const props = createProps({ scene, tier, roads, seed: SEED ^ 0xa11ce, scattering: !!(fxBits & FX.SSS), sunDir: sky.sunDir });
 
   stage("Streaming world…", 80);
   const terrainMat = new THREE.MeshStandardMaterial({
@@ -100,7 +106,9 @@ async function boot() {
     roughnessMap: graphics.terrainMaps?.roughness || null,
   });
   terrainMat.normalScale.set(0.65, 0.65);
-  const chunks = createChunks({ scene, material: terrainMat, tier, seed: SEED });
+  if (graphics.splatMaps) applySplatMapping(terrainMat, graphics.splatMaps);
+  const initial = roads.curve.getPointAt(0.08);
+  const chunks = createChunks({ scene, material: terrainMat, tier, seed: SEED, initialX: initial.x, initialZ: initial.z });
 
   const roadMeshes = addRoadMeshes(scene, roads, { wet: !!(fxBits & FX.WET), maps: graphics.asphaltMaps });
   graphics.attachRoad(roadMeshes.road);
@@ -180,6 +188,7 @@ async function boot() {
   let prevPos = camState.pos.clone();
   const _target = new THREE.Vector3();
   const _carPos = new THREE.Vector3();
+  const streamVelocity = { x: 0, z: 0 };
   let saveTimer = 0;
   let tFrame = performance.now();
 
@@ -199,13 +208,24 @@ async function boot() {
     const drive = driver.step(dt, a, human, camState.mode);
     const car = driver.car;
     graphics.update(dt, car);
+    props.update(dt);
+    water.update(dt);
     const humanDriving = human && camState.mode === "drive";
 
     reportTraffic(traffic.update(dt, car, humanDriving), humanDriving, economy, hud);
 
     rig.update(dt, look, a, car);
-    chunks.update(car.x, car.z, 6); // ≤6 ms per frame
-    sky.update();
+    const flying = camState.mode === "free";
+    if (flying) {
+      streamVelocity.x = camState.freeVel.x; streamVelocity.z = camState.freeVel.z;
+    } else {
+      const cs = Math.cos(car.heading), sn = Math.sin(car.heading);
+      streamVelocity.x = car.vLong * cs - car.vLat * sn;
+      streamVelocity.z = car.vLong * sn + car.vLat * cs;
+    }
+    // Soft 6 ms budget: a single synchronous chunk build may exceed it.
+    chunks.update(flying ? camState.pos.x : car.x, flying ? camState.pos.z : car.z, 6, streamVelocity);
+    sky.update(dt);
     _carPos.set(car.x, car.y, car.z);
     shadows.follow(_carPos);
     sound.engine.update(car.rpm, drive.throttle, car.speed, car.slip, driver.profile.cylinders);
@@ -232,6 +252,8 @@ async function boot() {
     _target.copy(camState.look);
     camera.lookAt(_target);
     prevPos.copy(camState.pos);
+    sky.follow(camera.position);
+    water.update(0, camera.position);
 
     diag.frame(performance.now() - tFrame);
     tFrame = performance.now();
@@ -257,6 +279,8 @@ async function boot() {
   stage("Compiling shaders…", 92);
   chunks.update(driver.car.x, driver.car.z, 1500);
   rig.reSnap();
+  sky.follow(camera.position);
+  water.update(0, camera.position);
   if (renderer.compileAsync) await renderer.compileAsync(scene, camera);
   renderer.render(scene, camera);
 
@@ -271,7 +295,7 @@ async function boot() {
 
   // expose hooks for the self-test and console debugging
   window.__game = {
-    BUILD, tier, scene, camera, renderer, loop, chunks, roads, props,
+    BUILD, tier, scene, camera, renderer, loop, chunks, roads, props, lakes, water, terrainMat,
     sky, input, diag, camState, sound, economy, traffic, hud, menu, touch, fxBits, graphics,
     get post() { return post; },
     get driver() { return driver; },
