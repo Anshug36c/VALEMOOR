@@ -151,6 +151,8 @@ PIXEL_TEST = """async () => {
   const T = await import('three'), g = window.__game, gl = g.renderer.getContext();
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, u = g.post.screen.pass.uniforms;
   const pos = g.camera.position.clone(), quat = g.camera.quaternion.clone();
+  const originalSpeed = g.car.speed, originalHeat = u.uHeatStrength.value;
+  g.car.speed = 25; u.uHeatStrength.value = 0; // motion tests represent a moving vehicle
   const shot = () => {
     g.post.render(() => g.graphics.renderReflection(g.car));
     const a = new Uint8Array(w * h * 4);
@@ -207,6 +209,7 @@ PIXEL_TEST = """async () => {
   }
   gl.bindFramebuffer(gl.FRAMEBUFFER, previous); gl.deleteFramebuffer(fb);
   g.camera.position.copy(pos); g.camera.quaternion.copy(quat);
+  g.car.speed = originalSpeed; u.uHeatStrength.value = originalHeat;
   u.uAo.value = u.uRays.value = u.uMotion.value = 1;
   return { ao, reflection, normal, rays, sunVisibility, motion, sss, maxHdr, complete, readErrors, glError: gl.getError() };
 }"""
@@ -313,7 +316,8 @@ def test_advanced_graphics(page):
     page.wait_for_function("Math.abs(window.__game.camera.aspect - 16 / 9) < 0.001", timeout=30000)
     result = page.evaluate((SITE / "test" / "advanced-webgl.js").read_text())
     for effect in ["parallax", "flake", "csm", "smoke", "photo", "heat", "objectBlur"]:
-        min_pixels, min_mean = (25, 0.001) if effect == "flake" else (100, 0.01)
+        # Heat is intentionally confined to a much smaller exhaust region.
+        min_pixels, min_mean = (25, 0.001) if effect in ("flake", "heat") else (100, 0.01)
         check(result[effect]["pixels"] > min_pixels and result[effect]["mean"] > min_mean,
               f"{effect} changes rendered pixels ({result[effect]['pixels']})")
     check(result["smokeActive"] > 0, "volumetric smoke emits ray-marched puffs")
@@ -402,6 +406,7 @@ def test_garage_materials(page):
       const old = g.assembly.materials.paintMat, previous = g.profile.id;
       const next = FLEET.find(p => p.id !== previous);
       g.driver.setProfile(next.id); g.step(2);
+      g.car.speed = 20; g.post.render(); // velocity pass is intentionally skipped while parked
       const paint = g.assembly.materials.paintMat;
       return {changed: g.profile.id !== previous, oldRemoved: !g.shadows.csm.shaders.has(old),
         csm: g.shadows.csm.shaders.has(paint), flake: !!paint.userData.flake,

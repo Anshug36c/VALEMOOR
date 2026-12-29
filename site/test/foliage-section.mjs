@@ -26,7 +26,7 @@ export async function runFoliageSection({ ok, THREE: T }) {
     ok(scan.status === "loading" && f.material.map === f.fallback && f.shadow.map === f.fallback,
       "leaf atlas: generated cutout stays active while the scan loads");
     ok((await scan.ready) === "ready" && f.material.map === texture && f.shadow.map === texture &&
-       texture.colorSpace === T.SRGBColorSpace && texture.anisotropy === 8 &&
+       texture.colorSpace === T.SRGBColorSpace && texture.anisotropy === 16 &&
        f.material.userData.leafSource === "ambientcg-leafset004" && f.material.alphaTest === f.shadow.alphaTest,
       "leaf atlas: visible canopy and matching alpha-tested shadow share the image-based texture");
     scan.dispose(); scan.dispose();

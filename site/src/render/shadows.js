@@ -5,8 +5,8 @@ import { injectPcss } from "./pcss.js";
 
 const UP = new THREE.Vector3(0, 1, 0);
 
-export function createShadows(sunLight, sunDir, tier, { soft = false } = {}) {
-  const mapSize = tier === "high" ? 2048 : tier === "mid" ? 1536 : 1024;
+export function createShadows(sunLight, sunDir, tier, { soft = false, mapSizeOverride = null } = {}) {
+  const mapSize = mapSizeOverride || (tier === "high" ? 2048 : tier === "mid" ? 1536 : 1024);
   const extent = tier === "high" ? 170 : tier === "mid" ? 140 : 110;
   const dist = 420;
 
@@ -61,10 +61,10 @@ export function createShadows(sunLight, sunDir, tier, { soft = false } = {}) {
  * Every lit material must be registered: the cascades are one sun, not three
  * independent lights. Existing wind/splat/paint hooks are deliberately chained.
  */
-export function createCascadedShadows({ scene, camera, sunLight, sunDir, tier = "high", soft = false, CSM }) {
+export function createCascadedShadows({ scene, camera, sunLight, sunDir, tier = "high", soft = false, CSM, mapSizeOverride = null }) {
   if (!scene || !camera || !CSM) throw new Error("CSM requires a scene, camera and addon");
   const cascades = tier === "high" ? 3 : 2;
-  const mapSize = tier === "high" ? 2048 : tier === "mid" ? 1536 : 1024;
+  const mapSize = mapSizeOverride || (tier === "high" ? 2048 : tier === "mid" ? 1536 : 1024);
   const csm = new CSM({
     camera, parent: scene, cascades, maxFar: tier === "high" ? 500 : tier === "mid" ? 350 : 240,
     mode: "practical", shadowMapSize: mapSize, shadowBias: -0.00035,

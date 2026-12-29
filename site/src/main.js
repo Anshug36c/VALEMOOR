@@ -6,7 +6,10 @@ import { createInput } from "./core/input.js";
 import { createDiag } from "./core/diag.js";
 import { createCameraRig } from "./core/camera.js";
 import { createEconomy } from "./core/economy.js";
-import { detectTier, createRenderer } from "./render/renderer.js";
+import { createRenderer } from "./render/renderer.js";
+import { inspectCapabilities, loadPreference, savePreference, resolvePreference, legacyPreference, tierFor, effectsFor,
+  aaSamples, viewSettings, PRESET_LABELS } from "./render/settings.js";
+import { explicitFx } from "./render/fx.js";
 import { createSky } from "./render/sky.js";
 import { createWater } from "./render/water.js";
 import { applySplatMapping } from "./render/splat.js";
@@ -34,7 +37,7 @@ import { createMenu } from "./ui/menu.js";
 import { createTouch } from "./ui/touch.js";
 import { runSelfTests } from "./core/selftest.js";
 
-const BUILD = "m13.0";
+const BUILD = "m14.0";
 const SEED = 20261224;
 const TRAFFIC_BY_TIER = { high: 10, mid: 7, low: 4 };
 
@@ -63,23 +66,40 @@ window.addEventListener("unhandledrejection", (e) => fatal(e.reason));
 async function boot() {
   const params = new URLSearchParams(location.search);
   stage("Checking WebGL 2…", 6);
-  const probe = document.createElement("canvas");
-  if (!probe.getContext("webgl2")) {
+  const probe = document.createElement("canvas"), probeGl = probe.getContext("webgl2");
+  if (!probeGl) {
     fatal(new Error("WebGL 2 is not available in this browser."));
     return;
   }
-
-  const tier = detectTier();
-  const fxBits = parseFx(location.search);
+  const capabilities = inspectCapabilities(probeGl);
+  try { probeGl.getExtension("WEBGL_lose_context")?.loseContext(); } catch { /* optional */ }
+  let storage = null;
+  try { storage = window.localStorage; } catch { /* private/blocked storage */ }
+  const savedGraphics = loadPreference(storage, capabilities.recommended);
+  const q = params.get("q");
+  const legacyTier = ["low", "mid", "high"].includes(q) ? q : null;
+  // Explicit links override saved graphics for this load only. ?q=auto always
+  // means automatic, even if the player has saved a manual preset.
+  const preference = legacyTier ? legacyPreference(legacyTier) :
+    q === "auto" ? resolvePreference(null, capabilities.recommended) : savedGraphics;
+  const quality = preference.values;
+  const tier = legacyTier || tierFor(quality);
+  const fxBits = explicitFx(location.search) ?? (legacyTier ? parseFx(location.search) : effectsFor(quality));
+  const view = legacyTier ? viewSettings("extended") : viewSettings(quality.viewDistance);
+  const requestedSamples = legacyTier ? null : aaSamples(quality.antiAliasing);
   stage(`Renderer [${tier}]…`, 14);
-  const { renderer } = createRenderer(document.getElementById("view"), tier, { softShadows: !!(fxBits & FX.SOFT_SHADOWS) });
+  const { renderer } = createRenderer(document.getElementById("view"), tier, {
+    softShadows: !!(fxBits & FX.SOFT_SHADOWS),
+    renderScale: legacyTier ? null : Number(quality.resolution),
+    antialias: legacyTier ? null : requestedSamples > 0,
+  });
 
   const scene = new THREE.Scene();
   const horizonEnabled = params.get("horizon") !== "0";
   // Keep the original haze if optional distant terrain cannot be built.
   scene.fog = new THREE.FogExp2(0xcbb995, 0.00135);
 
-  const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 5200);
+  const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, view.far);
   camera.position.set(0, 60, 260);
 
   stage("Baking sky lighting…", 26);
@@ -91,12 +111,18 @@ async function boot() {
   const sun = new THREE.DirectionalLight(0xffd9a0, 3.1);
   sun.position.copy(sky.sunDir).multiplyScalar(420);
   scene.add(sun, sun.target);
+  const shadowTier = legacyTier || (quality.shadows === "low" ? "low" : quality.shadows === "medium" ? "mid" : "high");
+  const requestedShadowSize = { low: 1024, medium: 1536, high: 2048, ultra: 3072 }[quality.shadows];
+  const gl = renderer.getContext();
+  const shadowLimit = Math.min(renderer.capabilities.maxTextureSize || 4096, Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) || 4096);
+  const shadowSize = legacyTier ? null : Math.min(requestedShadowSize, shadowLimit);
   const shadows = fxBits & FX.SOFT_SHADOWS
-    ? createCascadedShadows({ scene, camera, sunLight: sun, sunDir: sky.sunDir, tier,
-      soft: true, CSM })
-    : createShadows(sun, sky.sunDir, tier, { soft: false });
+    ? createCascadedShadows({ scene, camera, sunLight: sun, sunDir: sky.sunDir, tier: shadowTier,
+      soft: true, CSM, mapSizeOverride: shadowSize })
+    : createShadows(sun, sky.sunDir, shadowTier, { soft: false, mapSizeOverride: shadowSize });
   const graphics = createGraphics({ renderer, scene, camera, tier, bits: fxBits, seed: SEED,
-    assetRoad: params.get("asphalt") !== "0" });
+    assetRoad: params.get("asphalt") !== "0",
+    textureQuality: legacyTier ? null : quality.textures, reflectionQuality: legacyTier ? null : quality.reflections });
 
   stage("Building terrain…", 40);
   initTerrain(SEED);
@@ -109,10 +135,12 @@ async function boot() {
   graphics.attachWater(water);
 
   stage("Growing forests…", 68);
-  const props = createProps({ scene, tier, roads, seed: SEED ^ 0xa11ce, scattering: !!(fxBits & FX.SSS),
+  const vegetationTier = legacyTier || (quality.vegetation === "medium" ? "mid" : quality.vegetation);
+  const props = createProps({ scene, tier: vegetationTier, roads, seed: SEED ^ 0xa11ce, scattering: !!(fxBits & FX.SSS),
     sunDir: sky.sunDir, displacementMap: graphics.terrainMaps?.height || null,
     imageLeaves: !!(fxBits & FX.MATERIALS) && params.get("foliage") !== "0",
-    anisotropy: renderer.capabilities.getMaxAnisotropy() });
+    anisotropy: graphics.anisotropy,
+    alphaToCoverage: legacyTier ? tier !== "low" : requestedSamples > 0 });
 
   stage("Streaming world…", 80);
   const terrainMat = new THREE.MeshStandardMaterial({
@@ -131,7 +159,7 @@ async function boot() {
   if (horizonEnabled) {
     try {
       horizon = createHorizon({ scene, chunks, terrainMaterial: terrainMat, splatMaps: graphics.splatMaps, roads, lakes });
-      scene.fog.density = 0.00065;
+      scene.fog.density = view.fog;
       // Water's custom shader keeps its own copy of the scene haze density.
       for (const mesh of water.meshes) {
         if (mesh.material.uniforms?.uFogDensity) mesh.material.uniforms.uFogDensity.value = scene.fog.density;
@@ -142,7 +170,6 @@ async function boot() {
   }
 
   const roadMeshes = addRoadMeshes(scene, roads, { wet: !!(fxBits & FX.WET), maps: graphics.asphaltMaps });
-  graphics.attachRoad(roadMeshes.road);
 
   // ---- economy, player car, traffic (M4–M5) -------------------------------
   stage("Assembling vehicle…", 86);
@@ -159,6 +186,7 @@ async function boot() {
     }
   }
   const contactHeight = roadContact?.heightAt || heightAt;
+  graphics.attachRoad(roadMeshes.road, { sampleHeight: contactHeight });
   const driverHeight = roadContact?.driveHeightAt || heightAt;
   const economy = createEconomy();
   let savedHeadlights = false;
@@ -187,7 +215,8 @@ async function boot() {
   const photoscans = fxBits & FX.MATERIALS ? createPhotoscans({ scene, roads, tier, shadows, seed: SEED + 211 }) : null;
 
   // ---- camera rig (chase + free-fly) -------------------------------------
-  const storedMode = localStorage.getItem("valemoor.cam");
+  let storedMode = null;
+  try { storedMode = storage?.getItem("valemoor.cam") || null; } catch { /* storage is optional */ }
   const startMode = window.__SELFTEST__ ? "drive" : params.get("cam") ||
     (storedMode === "free" || storedMode === "drive" || storedMode === "cinematic"
       ? storedMode : "drive");
@@ -231,6 +260,25 @@ async function boot() {
   const sound = createSound({ enabled: params.get("audio") !== "0" });
   const menu = createMenu({
     economy, driver,
+    graphics: {
+      initial: preference,
+      recommended: capabilities.recommended,
+      effective: () => {
+        const gl = renderer.getContext();
+        const aa = post ? `${post.info.samples}× composer MSAA` : "direct rendering";
+        const diagnostic = params.has("q") || params.has("fx")
+          ? " Diagnostic q/fx overrides are removed when you apply." : "";
+        return `Current buffer ${gl.drawingBufferWidth} × ${gl.drawingBufferHeight} · ${aa}.${diagnostic}`;
+      },
+      onApply(selection) {
+        // Do not discard unsaved progress if browser storage is blocked.
+        if (!economy.save(true) || !savePreference(storage, selection, capabilities.recommended)) return false;
+        const url = new URL(window.location.href);
+        url.searchParams.delete("q"); url.searchParams.delete("fx");
+        window.location.assign(url.href);
+        return true;
+      },
+    },
     options: () => ({
       camMode: camState.mode,
       autopilot: driver.autopilotEnabled,
@@ -249,7 +297,8 @@ async function boot() {
   diag.set("seed", getTerrainSeed());
   diag.set("vehicles", 1 + traffic.count);
   diag.set("flags", {
-    cam: camState.mode, q: params.get("q") || "high", fx: fxBits,
+    cam: camState.mode, q: params.get("q") || preference.mode, fx: fxBits,
+    graphics: preference.mode === "auto" ? `Auto / ${PRESET_LABELS[capabilities.recommended]}` : preference.mode,
     auto: params.get("auto") !== "0" ? "on" : "off",
   });
 
@@ -364,6 +413,7 @@ async function boot() {
   loop.start();
   const postReady = fxBits & NEEDS_COMPOSER
     ? createPost({ renderer, scene, camera, tier, bits: fxBits, sunDir: sky.sunDir, sunColor: sky.sunColor, shadows,
+      requestedSamples, postQuality: legacyTier ? "full" : quality.postProcessing,
       getMoving: () => [driver.assembly.group, ...traffic.cars.map((car) => car.mesh)],
       getCar: () => driver.car })
       .then((p) => { post = p; diag.set("fx", { bits: fxBits, ...p.info }); return p; },
@@ -374,6 +424,7 @@ async function boot() {
   window.__game = {
     BUILD, tier, scene, camera, renderer, loop, chunks, horizon, roads, roadContact, props, lakes, water, terrainMat, shadows, photoscans,
     sky, input, diag, camState, sound, economy, traffic, hud, menu, touch, headlights, fxBits, graphics,
+    graphicsSettings: { preference, recommended: capabilities.recommended, capabilities, legacyTier, view },
     get roadContactStatus() { return roadContact?.disposed ? "disposed" : roadContactStatus; },
     get post() { return post; },
     get driver() { return driver; },

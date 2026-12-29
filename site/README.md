@@ -14,38 +14,52 @@ python3 -m http.server 8080
 # Open http://localhost:8080/
 ```
 
-The default is **high** quality with all effects enabled, even on slower devices. For a lighter configuration try `?q=low&fx=0`; it still loads the selected detailed car and distant terrain. To use the procedural car too, add `&hero=0`. `?q=auto` opts into hardware-based tier selection, but does not turn effects off. Actual device performance has not been established.
+The default is **Automatic**, a conservative recommendation based on available device hints, not a speed benchmark. Open **Pause → Graphics** to choose a preset or tune the settings below. To use a lighter diagnostic configuration try `?q=low&fx=0`; it still loads the selected detailed car and distant terrain. Add `&hero=0` for the procedural car. Actual device performance has not been established.
 
 ## Vehicles and world
 
 - **Player fleet:** eight distinct CC BY 4.0 vehicle assets load one at a time for `miravel`, `aeris`, `solace`, `kestrel`, `strada`, `lumen`, `bravado` and `terra`. They have animated wheels, steering, brake calipers and lamps. The four remaining profiles and failed or disabled asset loads use the original procedural cars. Garage swaps preserve the existing fleet IDs and version-1 save format. See [vehicle provenance](assets/vehicles/README.md).
 - **Roads and contact:** a banked Catmull–Rom loop and mountain spur have shoulders, kerbs and markings. Road-aware terrain correction reduces road burial. A bounded bank sampler improves player and traffic alignment; away from roads the player blends toward a reconstructed fine terrain surface. This is kinematic visual alignment, not four-wheel force-based suspension. Steep terrain, overlapping roads and different terrain LODs can still produce contact or camera artifacts.
 - **Terrain and streaming:** seeded gradient-Perlin noise, thermal erosion and 200 m streamed chunks with distance LOD and 16 m skirts. Optional adaptive distant terrain fills unloaded cells; it is masked under resident chunks and falls back to the earlier fog/streaming path if safe construction fails. Only terrain is chunk-streamed; roads and vegetation are global. Chunk building runs on the main thread and its 6 ms budget is soft.
-- **Vegetation:** deterministic Poisson filtering for trees, shrubs and rocks; instanced recursive broadleaf branches and crossed cards. With material effects enabled, a locally bundled [ambientCG-derived leaf image](assets/foliage/README.md) is shared by the canopy and its wind-deformed shadow. Generated foliage is the fallback. Conifers remain stylized stacked cones.
+- **Vegetation:** deterministic Poisson filtering for trees, shrubs and rocks; instanced recursive broadleaf branches and crossed cards, with part of the existing shrub budget placed near roads. With material effects enabled, a locally bundled [ambientCG-derived leaf image](assets/foliage/README.md) is shared by the canopy, shrubs and canopy wind-shadow. Generated foliage is the fallback. Conifers remain stylized stacked cones.
 - **Lake and sky:** a road-safe lake has animated water and optional planar reflections, but no buoyancy: cars drive on the bed and can appear submerged. The sky uses analytic scattering and 4/6/9-step cloud raymarching; the environment bake uses cheaper static clouds. Shader fallbacks are retained.
 - **Traffic and audio:** lightweight kinematic traffic has approximate bank/grade and a batched set of rotating wheels. Engine, EV, skid and wind sounds are synthesized, not recordings. The attract driver follows a bounded racing-line heuristic; it does not plan overtakes or avoid traffic.
 
-## Graphics
+## Graphics settings
 
-- **Materials and lights:** optional locally bundled [Poly Haven Asphalt 04](assets/materials/asphalt_04/README.md) supplies colour, OpenGL normals, roughness and height for UV-only parallax. Low/mid request 1K maps, high requests 2K; if any map fails, the whole procedural road material remains. Generated terrain maps, paint flakes and displaced procedural rocks remain available. `L` toggles two real but unshadowed, artist-tuned headlight beams.
-- **Shadows and AO:** PCSS uses two or three cascades, with a single hardware-PCF fallback. GTAO is a depth-derived screen-space approximation applied to the final scene colour; it cannot see hidden/off-screen occluders and has no temporal denoiser.
-- **Reflections:** mirrored-camera road and lake captures plus a time-sliced six-face cube probe for car paint. The probes may be stale and the local road plane can stretch on steep/banked surfaces; this is not ray tracing.
-- **Effects:** height-dependent single-scattering volume light, sun shafts, bloom, pooled flow-advected tyre particles, ray-marched smoke, heat shimmer and camera/rigid-object motion blur. These are bounded approximations, not full atmosphere, fluid or deformation simulations. Instanced traffic wheels are not included in the per-object motion-vector pass.
+In the pause menu, **Graphics** offers Automatic, four presets and Custom. Changing any individual control selects Custom. Scroll to **Apply & reload**: garage/credits are saved and the current position is reset. Settings are stored separately at `localStorage["valemoor.graphics.v1"]`. If storage is blocked, the menu reports the failure and does not reload.
 
-Without floating-point render targets, direct light and sky remain but HDR environment lighting is disabled and post-processing uses 8-bit targets. Mid/high use 4× composer MSAA where supported; low does not. The GTAO slice math is adapted from [three.js r187 GTAOShader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/shaders/GTAOShader.js) (MIT); planar capture math is adapted from its Reflector.
+| Preset | Resolution | Textures | Shadows | Road reflection / car probe | AA | Vegetation | View distance | Post |
+|---|---|---|---|---|---|---|---|---|
+| Performance | 80% | 1K / 4× filtering | single 1K | 50% / 32 px | 2× | low | standard (2,600 m) | light |
+| Balanced | 100% | 1K / 4× | single 1.5K | 70% / 64 px | 2× | medium | far (3,600 m) | standard |
+| High | 100% | 2K / 8× | cascaded 2K | 90% / 128 px | 4× | high | extended (5,200 m) | full |
+| Ultra | 120% | 2K / 16× | cascaded 3K | 100% / 256 px | 4× | ultra | extended (5,200 m) | full |
+
+Resolution is relative to the native viewport; the main buffer is capped at four million pixels, DPR 2.5 and the GPU's size limit. Reflection sizes have additional caps. Filtering, shadow sizes and MSAA use reported device limits, so requested and actual values can differ; individual format/driver combinations remain unverified. Texture settings select the asphalt maps and filtering, not a different resolution for every asset. The panel reports the current buffer and composer samples. Automatic selects from device hints, not measured FPS, and may need manual adjustment. It does not dynamically adapt during play.
+
+## Rendering
+
+- **Materials and lights:** optional locally bundled [Poly Haven Asphalt 04](assets/materials/asphalt_04/README.md) supplies colour, OpenGL normals, roughness and height for UV-only parallax. Texture Low/Medium request 1K maps and High/Ultra request 2K; if any map fails, the procedural road material remains. Generated terrain maps, paint flakes and displaced procedural rocks remain available. `L` toggles two unshadowed, artist-tuned headlight beams.
+- **Shadows and AO:** High/Ultra use cascaded PCSS; Performance/Balanced use a single hardware-PCF shadow. GTAO is a depth-derived screen-space approximation applied to final scene colour; it cannot see hidden/off-screen occluders and has no temporal denoiser.
+- **Reflections:** mirrored-camera road and lake captures plus a time-sliced six-face cube probe for car paint. The road plane estimates local slope/bank and reuses some still frames; it can still stretch on curves or steep surfaces. Probes may be stale; this is not ray tracing.
+- **Effects:** bloom and colour grading include restrained sharpening and reduced grain. Standard adds screen-space AO and atmosphere; Full adds camera/rigid-object motion blur. Parked motion and heat shimmer fade out, and the velocity pass is skipped until the player moves. Depth rejection reduces silhouette bleeding but cannot eliminate all artifacts. Volume light, particles, smoke and these effects remain real-time approximations.
+
+Without floating-point render targets, direct light and sky remain but HDR environment lighting is disabled and post-processing uses 8-bit targets. The GTAO slice math is adapted from [three.js r187 GTAOShader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/shaders/GTAOShader.js) (MIT); planar capture math is adapted from its Reflector.
 
 ## Controls
 
 `W`/`↑` throttle · `S`/`↓` brake/reverse · `A`/`D` steer · `Space` handbrake · `Shift` nitro · mouse-drag orbit/look · `C` camera · `L` headlights · `H` HUD · `R` respawn · `Esc` pause and garage. The car drives itself until you provide input, unless autopilot is disabled.
 
-Touch screens get steering, pedals, handbrake, nitro, camera and menu buttons. The view adapts to portrait or landscape. Progress uses `localStorage["valemoor.save"]`; headlights use `valemoor.lights`.
+Touch screens get steering, pedals, handbrake, nitro, camera and menu buttons. The view adapts to portrait or landscape. Arrow keys and Space operate focused menu controls instead of driving. Progress uses `localStorage["valemoor.save"]`; headlights use `valemoor.lights`.
 
 ## URL flags
 
 | Flag | Effect |
 |---|---|
-| `?q=high\|mid\|low\|auto` | quality tier; default `high`, `auto` uses device heuristics |
-| `?fx=N` | graphics bitmask below; default `4095` on every tier |
+| `?q=high\|mid\|low` | temporary legacy tier/DPR diagnostic; overrides saved graphics, defaults to all effects |
+| `?q=auto` | temporarily use the automatic recommendation even if a manual preset is saved |
+| `?fx=N` | override the current preset's graphics bitmask with the explicit mask below |
 | `?cam=free` | start in free-fly mode |
 | `?auto=0` / `?audio=0` | disable attract autopilot / mute audio |
 | `?traffic=0` | disable traffic and its lane construction |
@@ -58,7 +72,7 @@ Touch screens get steering, pedals, handbrake, nitro, camera and menu buttons. T
 | `?stats=1` | show diagnostics |
 | `?touch=1` / `?touch=0` | force touch controls on or off |
 
-Combine effect bits by adding their values. `?fx=0` disables optional effects; for example, `?fx=4087` enables everything except colour grading. Invalid masks fall back to `4095`.
+Combine effect bits by adding their values. `?fx=0` disables optional effects; for example, `?fx=4087` enables everything except colour grading. An invalid mask falls back to `4095` with a legacy `q=low|mid|high`, otherwise to the selected preset's effects. These URL overrides do not change the saved preference. Applying settings from the menu removes `q` and `fx` from the URL so the new choice takes effect.
 
 | Bit | Effect |
 |---:|---|
@@ -93,6 +107,7 @@ Optional real-WebGL checks require Python Playwright and Chromium. They default 
 ```sh
 python3 -m pip install playwright
 python3 -m playwright install chromium
+python3 site/test/graphics-quality-browser.py
 python3 site/test/browser-smoke.py --extended
 python3 site/test/selftest-browser.py --mode assets
 python3 site/test/selftest-browser.py --mode background
@@ -112,7 +127,7 @@ python3 site/test/resource-peak-browser.py --mode assets --tier high --frames 12
 
 ### Diagnostic guards, not FPS guarantees
 
-The in-page self-test counts main, reflection, shadow, velocity and post passes, including a forced six-face cube capture. M13 uses separate, **raised** guards for distant terrain and detailed cars; passing them does not satisfy the older budgets or establish physical-device performance. Each cell below is draw calls / submitted triangles:
+The in-page self-test counts main, reflection, shadow, velocity and post passes, including a forced six-face cube capture. The legacy low/mid/high diagnostic runs use M13's separate, **raised** guards for distant terrain and detailed cars; passing them does not satisfy older budgets or establish performance for these presets or physical devices. Each cell below is draw calls / submitted triangles:
 
 | Active scene | low | mid | high |
 |---|---:|---:|---:|

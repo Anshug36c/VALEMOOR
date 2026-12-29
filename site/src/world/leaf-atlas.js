@@ -17,7 +17,7 @@ export function createLeafAtlas({ material, shadowMaterial, anisotropy = 1,
       texture.magFilter = THREE.LinearFilter;
       texture.minFilter = THREE.LinearMipmapLinearFilter;
       texture.generateMipmaps = true;
-      texture.anisotropy = Math.max(1, Math.min(8, anisotropy || 1));
+      texture.anisotropy = Math.max(1, Math.min(16, anisotropy || 1));
       texture.needsUpdate = true;
       owned = texture;
       material.map = shadowMaterial.map = texture;

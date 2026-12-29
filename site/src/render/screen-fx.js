@@ -36,6 +36,7 @@ export const SCREEN_SHADER = {
     uAo: { value: 0 },
     uRays: { value: 0 },
     uMotion: { value: 0 },
+    uMotionStrength: { value: 0 },
     uObjectMotion: { value: 0 },
     uHeatUv: { value: new THREE.Vector2(0.5, 0.5) },
     uHeatDepth: { value: 1 },
@@ -86,6 +87,7 @@ export const SCREEN_SHADER = {
     uniform float uAo;
     uniform float uRays;
     uniform float uMotion;
+    uniform float uMotionStrength;
     uniform float uObjectMotion;
     uniform vec2 uHeatUv;
     uniform float uHeatDepth;
@@ -99,6 +101,16 @@ export const SCREEN_SHADER = {
     }
     float hash12(vec2 p) {
       return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+    }
+    // Reject taps on a different depth layer: otherwise silhouettes bleed
+    // across the car/road and create a double-image during camera movement.
+    void motionTap(vec2 uv, float centerZ, float weight, inout vec3 sum, inout float total) {
+      if (uv.x <= 0.001 || uv.x >= 0.999 || uv.y <= 0.001 || uv.y >= 0.999) return;
+      float sampleDepth = texture2D(tDepth, uv).r;
+      float sampleZ = -viewAt(uv, sampleDepth).z;
+      float accept = 1.0 - smoothstep(max(0.12, centerZ * 0.008), max(0.45, centerZ * 0.035), abs(sampleZ - centerZ));
+      sum += texture2D(tDiffuse, uv).rgb * (weight * accept);
+      total += weight * accept;
     }
     // Analytic cosine-weighted visibility integral between the two horizons
     // of one view-space slice. GTAO uses multiple rotated slices.
@@ -143,38 +155,40 @@ export const SCREEN_SHADER = {
       vec2 heatUv = vUv;
       if (uHeatStrength > 0.0 && uHeatVisibility > 0.0) {
         vec2 heatDelta = (vUv - uHeatUv) * vec2(uResolution.x / uResolution.y, 1.0);
-        float heatShape = 1.0 - smoothstep(0.025, 0.19, length(heatDelta));
+        float heatShape = 1.0 - smoothstep(0.012, 0.075, length(heatDelta));
         float heatUnoccluded = smoothstep(uHeatDepth - 0.001, uHeatDepth + 0.001, depth);
         float phase = uHeatTime * 3.4;
         vec2 shimmer = vec2(sin(vUv.y * 116.0 + phase + sin(vUv.x * 53.0 - phase)),
           cos(vUv.x * 78.0 - phase * 0.8 + sin(vUv.y * 63.0 + phase)));
-        heatUv = clamp(vUv + shimmer * uHeatStrength * heatShape * heatUnoccluded * uHeatVisibility, 0.001, 0.999);
+        heatUv = clamp(vUv + shimmer * uHeatStrength * heatShape * heatUnoccluded * uHeatVisibility, 0.0, 1.0);
       }
       vec4 source = texture2D(tDiffuse, heatUv);
       vec3 color = source.rgb;
-      if (uMotion > 0.5 && uHistory > 0.5 && depth < 0.99999) {
+      if (uMotion > 0.5 && uMotionStrength > 0.001 && uHistory > 0.5 && depth < 0.99999) {
         vec4 world = uInvViewProjection * vec4(vUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
         world /= max(abs(world.w), 0.00001);
         vec4 previous = uPreviousViewProjection * world;
         if (previous.w > 0.0) {
           vec2 prevUv = previous.xy / previous.w * 0.5 + 0.5;
-          vec2 velocity = (vUv - prevUv) * 0.55;
+          vec2 velocity = (vUv - prevUv) * 0.4 * uMotionStrength;
           if (uObjectMotion > 0.5) {
             vec4 objectVelocity = texture2D(tObjectVelocity, vUv);
             float objectDepth = texture2D(tObjectDepth, vUv).r;
             if (objectVelocity.a > 0.5 && abs(objectDepth - depth) < 0.0001) {
-              velocity = (objectVelocity.rg - vec2(128.0 / 255.0)) * 0.25 * 0.55;
+              velocity = (objectVelocity.rg - vec2(128.0 / 255.0)) * 0.25 * 0.4 * uMotionStrength;
             }
           }
           float amount = length(velocity);
           if (amount > 0.0001) {
-            velocity *= min(1.0, 0.028 / amount);
-            vec3 blurred = color * 0.28;
-            blurred += texture2D(tDiffuse, clamp(vUv - velocity * 0.50, 0.001, 0.999)).rgb * 0.18;
-            blurred += texture2D(tDiffuse, clamp(vUv - velocity * 0.25, 0.001, 0.999)).rgb * 0.18;
-            blurred += texture2D(tDiffuse, clamp(vUv + velocity * 0.25, 0.001, 0.999)).rgb * 0.18;
-            blurred += texture2D(tDiffuse, clamp(vUv + velocity * 0.50, 0.001, 0.999)).rgb * 0.18;
-            color = blurred;
+            velocity *= min(1.0, 0.009 / amount);
+            float centerZ = max(0.0, -viewAt(vUv, depth).z);
+            vec3 blurred = color * 0.4;
+            float total = 0.4;
+            motionTap(vUv - velocity * 0.50, centerZ, 0.15, blurred, total);
+            motionTap(vUv - velocity * 0.25, centerZ, 0.15, blurred, total);
+            motionTap(vUv + velocity * 0.25, centerZ, 0.15, blurred, total);
+            motionTap(vUv + velocity * 0.50, centerZ, 0.15, blurred, total);
+            color = blurred / max(total, 0.0001);
           }
         }
       }
@@ -284,7 +298,7 @@ export function createScreenController({ ShaderPass, camera, sunDir, sunColor, b
   u.uAo.value = bits & FX.AO ? 1 : 0;
   u.uRays.value = bits & FX.VOLUMETRIC ? 1 : 0;
   u.uMotion.value = bits & FX.MOTION ? 1 : 0;
-  u.uHeatStrength.value = bits & FX.VOLUMETRIC ? 0.006 : 0;
+  u.uHeatStrength.value = bits & FX.VOLUMETRIC ? 0.0012 : 0;
   pass.material.depthTest = false;
   pass.material.depthWrite = false;
   const draw = pass.render.bind(pass);
@@ -306,6 +320,11 @@ export function createScreenController({ ShaderPass, camera, sunDir, sunColor, b
     hasHistory = false;
   }
   function prepare(car = null) {
+    // A parked car stays sharp even if the user orbits the camera. Effects
+    // gradually return with driving speed rather than abruptly switching on.
+    const speed = Number.isFinite(car?.speed) ? Math.abs(car.speed) : 0;
+    u.uMotionStrength.value = THREE.MathUtils.smoothstep(speed, 4, 18);
+    const heatActivity = THREE.MathUtils.smoothstep(speed, 3, 16);
     camera.updateMatrixWorld();
     current.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     u.uInvProjection.value.copy(camera.projectionMatrixInverse);
@@ -337,7 +356,7 @@ export function createScreenController({ ShaderPass, camera, sunDir, sunColor, b
       heatPoint.set(car.x - Math.cos(heading) * rear, car.y + 0.65, car.z - Math.sin(heading) * rear).project(camera);
       u.uHeatUv.value.set(heatPoint.x * 0.5 + 0.5, heatPoint.y * 0.5 + 0.5);
       u.uHeatDepth.value = heatPoint.z * 0.5 + 0.5;
-      u.uHeatVisibility.value = heatPoint.z > -1 && heatPoint.z < 1 && Math.abs(heatPoint.x) < 1.5 && Math.abs(heatPoint.y) < 1.5 ? 1 : 0;
+      u.uHeatVisibility.value = heatPoint.z > -1 && heatPoint.z < 1 && Math.abs(heatPoint.x) < 1.5 && Math.abs(heatPoint.y) < 1.5 ? heatActivity : 0;
     } else u.uHeatVisibility.value = 0;
     u.uHeatTime.value = performance.now() * 0.001;
   }
@@ -347,10 +366,13 @@ export function createScreenController({ ShaderPass, camera, sunDir, sunColor, b
     lastQuaternion.copy(camera.quaternion);
     hasHistory = true;
   }
-  function setObjectMotion(motion) {
+  function bindObjectMotion(motion) {
     u.tObjectVelocity.value = motion?.target.texture || null;
     u.tObjectDepth.value = motion?.target.depthTexture || null;
+  }
+  function setObjectMotion(motion) {
+    bindObjectMotion(motion);
     u.uObjectMotion.value = motion ? 1 : 0;
   }
-  return { pass, prepare, finish, resize, setObjectMotion };
+  return { pass, prepare, finish, resize, setObjectMotion, bindObjectMotion };
 }

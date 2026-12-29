@@ -8,7 +8,8 @@ import { createObjectMotion } from "./object-motion.js";
 
 export { FX, ALL_FX, NEEDS_COMPOSER, parseFx } from "./fx.js";
 
-export async function createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor, shadows = null, getMoving = () => [], getCar = () => null }) {
+export async function createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor, shadows = null,
+  requestedSamples = null, postQuality = "full", getMoving = () => [], getCar = () => null }) {
   const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }, { ShaderPass }] = await Promise.all([
     import("three/addons/postprocessing/EffectComposer.js"),
     import("three/addons/postprocessing/RenderPass.js"),
@@ -19,7 +20,8 @@ export async function createPost({ renderer, scene, camera, tier, bits, sunDir, 
 
   const gl = renderer.getContext();
   const hdr = !!gl.getExtension("EXT_color_buffer_float");
-  const samples = tier === "low" ? 0 : 4;
+  const requested = requestedSamples === null ? (tier === "low" ? 0 : 4) : requestedSamples;
+  const samples = Math.max(0, Math.min(requested, renderer.capabilities.maxSamples ?? 0));
   const needsDepth = !!(bits & (FX.AO | FX.VOLUMETRIC | FX.MOTION));
   const target = new THREE.WebGLRenderTarget(1, 1, {
     type: hdr ? THREE.HalfFloatType : THREE.UnsignedByteType, samples, depthBuffer: true,
@@ -32,6 +34,9 @@ export async function createPost({ renderer, scene, camera, tier, bits, sunDir, 
   }
 
   const composer = new EffectComposer(renderer, target);
+  // Size post targets in integer drawing-buffer pixels, avoiding mismatched
+  // colour/depth/velocity attachments at fractional DPR or render scales.
+  composer.setPixelRatio(1);
   composer.addPass(new RenderPass(scene, camera));
   const volume = !!(bits & FX.VOLUMETRIC), shadowCompare = renderer.shadowMap.type === THREE.PCFShadowMap;
   const screen = needsDepth && screenCompiles(gl, { volume, shadowCompare })
@@ -52,16 +57,22 @@ export async function createPost({ renderer, scene, camera, tier, bits, sunDir, 
   }
   composer.addPass(new OutputPass()); // HDR to ACES/sRGB
   const grade = (bits & FX.GRADE) && gradeCompiles(gl) ? new ShaderPass(GRADE_SHADER) : null;
-  if (grade) composer.addPass(grade);
+  if (grade) {
+    grade.uniforms.uSharpness.value = postQuality === "light" ? 0.08 : 0.12;
+    composer.addPass(grade);
+  }
 
   // Count the reflection and every post pass, not just the final fullscreen draw.
   renderer.info.autoReset = false;
   function resize() {
-    const dpr = renderer.getPixelRatio();
-    composer.setPixelRatio(dpr);
-    composer.setSize(window.innerWidth, window.innerHeight);
-    screen?.resize(window.innerWidth, window.innerHeight, dpr);
-    objectMotion?.resize(window.innerWidth, window.innerHeight, dpr);
+    const width = Math.max(1, gl.drawingBufferWidth), height = Math.max(1, gl.drawingBufferHeight);
+    composer.setSize(width, height);
+    screen?.resize(width, height, 1);
+    objectMotion?.resize(width, height, 1);
+    // Never sample a resized velocity depth texture before its framebuffer
+    // has been re-created by a moving frame.
+    screen?.bindObjectMotion(null);
+    grade?.uniforms.uTexel.value.set(1 / width, 1 / height);
   }
   resize();
   window.addEventListener("resize", resize);
@@ -70,11 +81,22 @@ export async function createPost({ renderer, scene, camera, tier, bits, sunDir, 
     render(beforeRender) {
       renderer.info.reset();
       if (beforeRender) beforeRender();
-      objectMotion?.render();
-      screen?.prepare(getCar());
+      const car = getCar();
+      // Motion is visually zero while parked. Avoid a whole extra geometry
+      // pass then, and reset its history so driving resumes without a streak.
+      const moving = !!objectMotion && !!screen && screen.pass.uniforms.uMotion.value > 0.5 &&
+        Number.isFinite(car?.speed) && Math.abs(car.speed) > 4;
+      if (moving) {
+        objectMotion.render();
+        screen.bindObjectMotion(objectMotion);
+      } else {
+        objectMotion?.invalidate();
+        screen?.bindObjectMotion(null);
+      }
+      screen?.prepare(car);
       composer.render();
       screen?.finish();
-      objectMotion?.finish();
+      if (moving) objectMotion.finish();
     },
     resize,
     info: {

@@ -33,8 +33,9 @@ function merge(parts) {
 }
 
 /** One low-poly self-similar branching structure plus intersecting leaf cards. */
-export function buildFractalTree({ depth = 3, seed = 1 } = {}) {
+export function buildFractalTree({ depth = 3, seed = 1, cardsPerTip = 3 } = {}) {
   depth = Math.max(2, Math.min(4, Math.floor(depth)));
+  cardsPerTip = Math.max(3, Math.min(4, Math.floor(cardsPerTip)));
   const random = rng32(seed), branches = [], cards = [], tips = [];
   let segments = 0;
   function branch(start, direction, length, radius, level) {
@@ -58,8 +59,9 @@ export function buildFractalTree({ depth = 3, seed = 1 } = {}) {
   branch(new THREE.Vector3(), UP, 2.35, 0.26, 0);
   for (const tip of tips) {
     const phase = random() * Math.PI;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < cardsPerTip; i++) {
       const card = new THREE.PlaneGeometry(2.45, 1.95);
+      if (i === 3) card.rotateX(-0.7); // one angled crown card for the Ultra setting
       card.rotateY(phase + i * Math.PI / 3);
       card.translate(tip.x, tip.y + 0.18 + i * 0.045, tip.z);
       cards.push(card);
@@ -68,7 +70,7 @@ export function buildFractalTree({ depth = 3, seed = 1 } = {}) {
   const wood = merge(branches), foliage = merge(cards);
   wood.userData.fractalDepth = foliage.userData.fractalDepth = depth;
   wood.userData.branchSegments = segments;
-  foliage.userData.leafCards = tips.length * 3;
+  foliage.userData.leafCards = tips.length * cardsPerTip;
   return { wood, foliage, depth, segments, tips: tips.length };
 }
 

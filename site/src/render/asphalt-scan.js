@@ -31,7 +31,7 @@ export function createScannedAsphalt({ material, tier = "low", anisotropy = 1, w
     texture.magFilter = THREE.LinearFilter;
     texture.minFilter = THREE.LinearMipmapLinearFilter;
     texture.generateMipmaps = true;
-    texture.anisotropy = Math.max(1, Math.min(8, anisotropy || 1));
+    texture.anisotropy = Math.max(1, Math.min(16, anisotropy || 1));
     texture.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     texture.needsUpdate = true;
   }

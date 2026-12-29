@@ -28,17 +28,21 @@ function mergeGeos(parts) {
   const n = flat.reduce((s, g) => s + g.getAttribute("position").count, 0);
   const pos = new Float32Array(n * 3);
   const nor = new Float32Array(n * 3);
-  let o = 0;
+  const uv = new Float32Array(n * 2);
+  let o = 0, t = 0;
   for (const g of flat) {
     const p = g.getAttribute("position").array;
     const q = g.getAttribute("normal").array;
     pos.set(p, o);
     nor.set(q, o);
-    o += p.length;
+    const tex = g.getAttribute("uv");
+    if (tex) uv.set(tex.array, t);
+    o += p.length; t += p.length / 3 * 2;
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   out.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  out.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   for (let i = 0; i < flat.length; i++) if (flat[i] !== parts[i]) flat[i].dispose();
   return out;
 }
@@ -62,10 +66,19 @@ function makeConifer() { // three stacked cones, merged into one geometry
 }
 
 function makeShrub() {
-  const g = new THREE.IcosahedronGeometry(0.9, 0);
-  g.scale(1.1, 0.7, 1.1);
-  g.translate(0, 0.55, 0);
-  return g;
+  // Reuse the existing leaf cutout rather than a solid faceted green blob.
+  // Three crossed cards remain cheaper than the former icosahedron.
+  const parts = [];
+  for (let i = 0; i < 3; i++) {
+    const card = new THREE.PlaneGeometry(2.0, 1.6);
+    if (i === 2) card.rotateX(-0.38);
+    card.rotateY(i * Math.PI / 3);
+    card.translate(0, 0.65, 0);
+    parts.push(card);
+  }
+  const shrub = mergeGeos(parts);
+  parts.forEach((g) => g.dispose());
+  return shrub;
 }
 
 function makeRock() {
@@ -90,19 +103,21 @@ function instanced(geo, mat, cap, shadow) {
 }
 
 export function createProps({ scene, tier, roads = null, scattering = false, sunDir = null, displacementMap = null,
-  imageLeaves = false, anisotropy = 1, seed = 0xa11ce }) {
+  imageLeaves = false, anisotropy = 1, alphaToCoverage = false, seed = 0xa11ce }) {
   const rng = mulberry32(seed);
   const caps = {
-    broad: tier === "low" ? 300 : tier === "mid" ? 450 : 600,
-    conifer: tier === "low" ? 250 : tier === "mid" ? 380 : 520,
-    shrub: tier === "low" ? 500 : tier === "mid" ? 800 : 1100,
-    rock: tier === "low" ? 140 : 260,
+    broad: tier === "low" ? 300 : tier === "mid" ? 450 : tier === "ultra" ? 750 : 600,
+    conifer: tier === "low" ? 250 : tier === "mid" ? 380 : tier === "ultra" ? 650 : 520,
+    shrub: tier === "low" ? 500 : tier === "mid" ? 800 : tier === "ultra" ? 1400 : 1100,
+    rock: tier === "low" ? 140 : tier === "ultra" ? 320 : 260,
   };
 
-  const fractal = buildFractalTree({ depth: imageLeaves && tier === "high" ? 4 : 3, seed: seed ^ 0x7ee5 });
+  const fractal = buildFractalTree({ depth: imageLeaves && (tier === "high" || tier === "ultra") ? 4 : 3,
+    cardsPerTip: tier === "ultra" ? 4 : 3, seed: seed ^ 0x7ee5 });
   const trunkGeo = fractal.wood;
   const canopyGeo = fractal.foliage;
   const leafTexture = createLeafTexture({ seed: seed ^ 0x1eaf });
+  leafTexture.anisotropy = Math.max(1, Math.min(16, anisotropy || 1));
   const coniferTrunkGeo = makeTrunk(2.0, 0.12, 0.2);
   const coniferGeo = makeConifer();
   const shrubGeo = makeShrub();
@@ -110,20 +125,19 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
 
   const barkMat = new THREE.MeshStandardMaterial({ color: "#4a3a2c", roughness: 0.95, metalness: 0 });
   const canopyMat = new THREE.MeshStandardMaterial({ color: "#71974d", roughness: 0.9, metalness: 0,
-    map: leafTexture, alphaTest: 0.48, side: THREE.DoubleSide, shadowSide: THREE.DoubleSide });
+    map: leafTexture, alphaTest: 0.48, alphaToCoverage, side: THREE.DoubleSide, shadowSide: THREE.DoubleSide });
   const coniferMat = new THREE.MeshStandardMaterial({ color: "#3e7251", roughness: 0.92, metalness: 0 });
-  const shrubMat = new THREE.MeshStandardMaterial({ color: "#668d47", roughness: 0.95, metalness: 0 });
+  const shrubMat = canopyMat; // shared cutout, filtering, wind and light response
   const rockMat = new THREE.MeshStandardMaterial({ color: "#8d8578", roughness: 0.92, metalness: 0,
     displacementMap, displacementScale: 0.28, displacementBias: -0.14 });
   if (scattering && sunDir) {
     addFoliageScattering(canopyMat, sunDir, 0.32);
     addFoliageScattering(coniferMat, sunDir, 0.24);
-    addFoliageScattering(shrubMat, sunDir, 0.28);
   }
 
   // Foliage and its shadow depth pass use exactly the same wind uniforms.
   const wind = createWind();
-  [canopyMat, coniferMat, shrubMat].forEach(wind.attach);
+  [canopyMat, coniferMat].forEach(wind.attach);
   const windDepth = wind.attach(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
   const windLeafDepth = wind.attach(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking,
     map: leafTexture, alphaTest: 0.48, side: THREE.DoubleSide }));
@@ -219,20 +233,37 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
     coniferCones.setColorAt(i, col);
   });
 
-  place("shrub", caps.shrub * 4, 2600, (x, z, h) => {
-    if (h > 95 || nrm.y < 0.6) return false;
-    return rng() < 0.55; // thin scatter across the whole valley
-  }, (x, h, z, i) => {
+  function putShrub(x, h, z, i) {
     const s = 0.5 + rng() * 0.9;
     pos.set(x, h - 0.05, z);
     q.setFromAxisAngle(UP, rng() * Math.PI * 2);
     scl.set(s, s * (0.8 + rng() * 0.5), s);
     m.compose(pos, q, scl);
     shrubs.setMatrixAt(i, m);
-    const tint = 0.8 + rng() * 0.4;
-    col.setRGB(tint * (0.85 + rng() * 0.2), tint, tint * (0.6 + rng() * 0.2));
+    const tint = 0.9 + rng() * 0.2;
+    col.setRGB(tint * (0.50 + rng() * 0.08), tint * 0.62, tint * (0.42 + rng() * 0.08));
     shrubs.setColorAt(i, col);
-  });
+  }
+  // Reallocate part of the existing instanced shrub budget near the route.
+  // This adds visible detail without extra draw calls or blocking the road.
+  const roadsideShrubLimit = Math.floor(caps.shrub * 0.38);
+  if (line.length > 2) for (let i = 0; i < roadsideShrubLimit * 6 && n.shrub < roadsideShrubLimit; i++) {
+    const j = Math.floor(rng() * line.length), p = line[j];
+    const a = line[(j + line.length - 1) % line.length], b = line[(j + 1) % line.length];
+    const dx = b.x - a.x, dz = b.z - a.z, inv = 1 / (Math.hypot(dx, dz) || 1);
+    const offset = (rng() < 0.5 ? -1 : 1) * (16 + rng() * 37);
+    const x = p.x - dz * inv * offset, z = p.z + dx * inv * offset;
+    if (isWaterAt(x, z, 3) || roadInfluenceAt(x, z) > VERGE) continue;
+    const h = heightAt(x, z);
+    normalAt(x, z, nrm);
+    if (h > 95 || nrm.y < 0.6 || !grids.shrub.tryAdd(x, z)) continue;
+    putShrub(x, h, z, n.shrub++);
+  }
+  const roadsideShrubs = n.shrub;
+  place("shrub", caps.shrub * 4, 2600, (x, z, h) => {
+    if (h > 95 || nrm.y < 0.6) return false;
+    return rng() < 0.55;
+  }, putShrub);
 
   place("rock", caps.rock * 5, 2700, (x, z, h) => {
     const steep = nrm.y < 0.8;
@@ -260,7 +291,7 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
   scene.add(...all);
 
   return {
-    counts: { trees: n.broad + n.conifer, rocks: n.rock, roadside, ...counts },
+    counts: { trees: n.broad + n.conifer, rocks: n.rock, roadside, roadsideShrubs, ...counts },
     meshes: all, wind, leafAtlas,
     get leafTexture() { return canopyMat.map; },
     fractal: { depth: fractal.depth, segments: fractal.segments, tips: fractal.tips },
@@ -270,7 +301,7 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
       leafAtlas?.dispose();
       for (const mesh of all) scene.remove(mesh);
       [trunkGeo, coniferTrunkGeo, canopyGeo, coniferGeo, shrubGeo, rockGeo].forEach((g) => g.dispose());
-      [barkMat, canopyMat, coniferMat, shrubMat, rockMat, windDepth, windLeafDepth].forEach((mat) => mat.dispose());
+      [barkMat, canopyMat, coniferMat, rockMat, windDepth, windLeafDepth].forEach((mat) => mat.dispose());
       leafTexture.dispose();
     },
   };

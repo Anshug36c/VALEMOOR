@@ -12,10 +12,11 @@ const { NEEDS_COMPOSER } = await import("../src/render/fx.js");
 const require = createRequire(import.meta.url);
 const { JSDOM } = require("jsdom");
 
-// BOOT_QS selects the variant. The default tier and feature mask favour quality.
-// For the low-cost path, use BOOT_QS="?q=low&fx=0&audio=0".
+// BOOT_QS selects the variant. This stub reports a non-software GPU and no
+// device-memory value, so the automatic recommendation is Balanced/mid.
+// For the low-cost diagnostic path use BOOT_QS="?q=low&fx=0&audio=0".
 const URL_QS = process.env.BOOT_QS ?? "?audio=0";
-const EXPECT_TIER = (URL_QS.match(/q=(low|mid|high)/) || [])[1] || "high";
+const EXPECT_TIER = (URL_QS.match(/q=(low|mid|high)(?:&|$)/) || [])[1] || "mid";
 const body = `<!doctype html><html><body>
 <canvas id="view"></canvas>
 <div id="loading" class="overlay"><p id="load-stage"></p><div class="bar"><div id="load-bar"></div></div></div>
@@ -145,6 +146,13 @@ if (g) {
     const info = g.renderer.info;
     if (!(info.programs?.length >= 0)) throw new Error("no renderer.info");
     return `tier ${g.tier}, chunks ${JSON.stringify(g.chunks.stats()).slice(0, 80)}`;
+  });
+  check("b14", "graphics preference and diagnostic tier are resolved", () => {
+    const q = new URLSearchParams(URL_QS).get("q");
+    const legacy = ["low", "mid", "high"].includes(q);
+    if (g.graphicsSettings.recommended !== "balanced" || g.graphicsSettings.legacyTier !== (legacy ? q : null) ||
+        g.graphicsSettings.preference.mode !== (legacy ? "custom" : "auto")) throw new Error("unexpected graphics preference");
+    return legacy ? `diagnostic ${q}` : "automatic / balanced";
   });
   check("b3", "fixed-step update runs 300 frames finite", () => {
     g.step(300);

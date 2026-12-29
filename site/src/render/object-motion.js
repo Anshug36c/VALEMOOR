@@ -43,7 +43,7 @@ export function createObjectMotion({ renderer, camera, getMoving }) {
   const currentVP = new THREE.Matrix4(), previousVP = new THREE.Matrix4();
   const lastCamera = new THREE.Vector3(), lastQuaternion = new THREE.Quaternion();
   const oldColor = new THREE.Color(), oldPosition = new THREE.Vector3(), newPosition = new THREE.Vector3();
-  let history = false, disposed = false;
+  let history = false, disposed = false, renders = 0;
 
   function visibleInHierarchy(o) {
     for (let p = o; p; p = p.parent) if (!p.visible) return false;
@@ -100,6 +100,7 @@ export function createObjectMotion({ renderer, camera, getMoving }) {
       renderer.setClearColor(0x000000, 0);
       renderer.clear(true, true, true);
       renderer.render(proxyScene, camera);
+      renders++;
     } finally {
       renderer.setClearColor(oldColor, oldAlpha);
       renderer.xr.enabled = oldXr;
@@ -116,6 +117,10 @@ export function createObjectMotion({ renderer, camera, getMoving }) {
   }
   return {
     target, material, render, finish, resize,
+    // A skipped pass invalidates old transforms so motion cannot jump when
+    // speed resumes or the player has changed cars while parked.
+    invalidate() { history = false; },
+    get renders() { return renders; },
     get meshCount() { return records.size; },
     get hasHistory() { return history; },
     dispose() {

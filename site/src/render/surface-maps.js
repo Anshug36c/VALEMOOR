@@ -65,7 +65,7 @@ function texture(data, size, anisotropy, color = false) {
   t.magFilter = THREE.LinearFilter;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true;
-  t.anisotropy = Math.max(1, Math.min(8, anisotropy || 1));
+  t.anisotropy = Math.max(1, Math.min(16, anisotropy || 1));
   if (color) t.colorSpace = THREE.SRGBColorSpace;
   t.needsUpdate = true;
   return t;

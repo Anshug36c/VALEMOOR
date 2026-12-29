@@ -80,7 +80,7 @@ def main():
                         ready = time.perf_counter()
                         failed = [r for r in responses if r["status"] >= 400 or not r["path"].startswith("/site/")]
                         cars = [r["path"] for r in responses if "/assets/vehicles/" in r["path"] and r["path"].endswith(".glb")]
-                        expected = state["build"] == "m13.0" and state["visual"] == "ready" and state["horizon"] and \
+                        expected = state["build"] == "m14.0" and state["visual"] == "ready" and state["horizon"] and \
                             state["contact"] == "ready" and state["gl"] == 0 and len(cars) == 1
                         if mask:
                             expected = expected and state["road"] == state["leaves"] == state["rocks"] == "ready"

@@ -1,6 +1,16 @@
 # PROGRESS
 
-Current status: 2026-12-28 · build `m13.0` · branch `main`
+Current status: 2026-12-28 · build `m14.0` · branch `main`
+
+## M14 — configurable sharpness and conservative defaults
+
+- Added persistent **Automatic, Performance, Balanced, High, Ultra and Custom** graphics settings with eight independently selectable controls. Automatic is a capability-hint heuristic, not a benchmark or runtime adaptive scaler. Main-buffer area/DPR, reflection targets, shadows, anisotropy and MSAA are bounded by configured and device limits. Performance/Balanced request 80%/100% native resolution; High/Ultra request 100%/120%. The menu saves garage/credits before reloading and reports blocked storage without losing the running session. Keyboard arrows/Space now reach focused native menu controls.
+- Kept explicit legacy `?q=low|mid|high` and `?fx` diagnostics; `?q=auto` temporarily forces Automatic even if a manual preference was saved. Applying settings removes `q`/`fx` from the URL. Texture options select actual 1K/2K asphalt assets and anisotropic filtering; filtering is also applied to eligible vehicle and foliage textures without changing nearest-filter palette maps.
+- Reduced grade grain and added modest contrast-limited sharpening. Heat shimmer is smaller and speed-gated; motion blur is speed-gated, weaker and rejects taps across depth layers. Parked frames skip object-velocity rendering and invalidate its history. A resize bug that could leave the velocity framebuffer incomplete was fixed by matching integer drawing-buffer sizes and detaching its depth sampler until after the target has been rendered again.
+- Road reflections use a locally estimated slope/bank, quality-scaled physical-pixel targets and still-frame reuse; one plane remains an approximation on a curved road. A part of the existing shrub instance budget is placed near roads and uses crossed leaf cards; the broader world remains stylized and sparse in places.
+- **Verification:** Node **301/301**, DOM, six stub-WebGL variants, Chromium/SwiftShader **43 graphics-quality**, **388 extended effects**, **40 vehicle** checks, asphalt and foliage suites, and three repository-subpath startups passed. The quality suite verifies preset/custom persistence, diagnostic precedence, blocked storage, keyboard controls, simulated phone rotation, the byte-target fallback and a complete fractional-DPR velocity framebuffer with measurable moving pixels. These checks are not physical-device certification.
+- **Controlled visual/work samples:** at 480×660 High/SwiftShader, parked motion/heat on versus off and a parked camera-orbit motion toggle both produced mean RGB difference **0/255**; a moving-camera motion toggle at simulated speed 25 m/s produced **0.596/255**. In one eight-frame stationary run, velocity renders were zero; road captures were 3/8 Performance, 4/8 Balanced and High, and 8/8 Ultra. Software timing varied substantially and is not FPS, battery or thermal evidence. The screenshot artifact's universal cause has not been established.
+- **Remaining limits:** no physical GPU/phone, sustained FPS, thermal or battery measurement; Automatic can misclassify devices. One-plane reflections, front-sided/opaque proxy motion, stylized conifers, sparse vegetation, repeating ground, terrain/road junction and contact/camera approximations remain. See [UNVERIFIED.md](UNVERIFIED.md).
 
 ## M13 — partial reference-inspired vehicle and world upgrade
 
@@ -52,7 +62,7 @@ Current status: 2026-12-28 · build `m13.0` · branch `main`
 - Added graphics/terrain regression checks and an optional real-WebGL browser suite. Node: **126/126**; jsdom DOM/boot: pass; Chromium SwiftShader: individual masks, pixel changes, HDR readback, driving, resize, 4× MSAA depth and no-float fallback pass. Browser self-test passed on low, mid and high. No physical GPU or real phone was tested.
 - The quality-first self-test counts additional reflection/shadow/post passes and now budgets high 400 draws/1.8 M triangles, mid 250/750 k, low 200/600 k; shader-program cap is 40. These supersede the older budgets below, not measured frame-rate guarantees.
 
-M12 and the sections below are **historical milestone notes**; older statements about assets, traffic, VSM, shadows, motion blur, budgets or browser availability are superseded by M13. Current limitations are in [UNVERIFIED.md](UNVERIFIED.md).
+M12 and the sections below are **historical milestone notes**; older statements about defaults, assets, traffic, VSM, shadows, motion blur, budgets or browser availability are superseded by M14. Current limitations are in [UNVERIFIED.md](UNVERIFIED.md).
 
 ## Milestones
 

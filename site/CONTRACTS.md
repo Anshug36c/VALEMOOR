@@ -3,14 +3,14 @@
 Read this before writing any file; update it after changing one. Signatures are
 authoritative — callers may depend on them without reading the implementation.
 
-Flags (URL query): `?q=low|mid|high|auto` tier override (default high; auto uses device heuristics) · `?cam=free|drive`
+Flags (URL query): `?q=low|mid|high` temporary legacy tier override; `?q=auto` temporarily forces the automatic recommendation. With no valid `q`, the saved graphics preference is used (default Automatic). · `?cam=free|drive`
 camera mode (`drive`|`free`; legacy `cinematic` = `drive`) · `?stats=1` HUD ·
 `?auto=0` disables attract autopilot · `?audio=0` mutes engine audio ·
 `?traffic=0` no traffic · `?touch=1|0` force touch controls on/off ·
 `?hero=0`, `?asphalt=0`, `?foliage=0`, `?horizon=0` disable the respective optional assets/background ·
 `?roadclearance=0` disables visual road clearance and fine-ground contact · `?roadcontact=0` disables all bank/fine contact ·
 `?groundcontact=0` disables only the fine-ground driver blend ·
-`?fx=N` graphics bitmask (0–4095; default 4095 on all tiers). Bits: 1 bloom, 2 composer, 4 wet road, 8 grade, 16 surface maps/asphalt and leaf images/displaced procedural rocks/POM/paint flakes/photoscan, 32 GTAO, 64 road/lake/car reflections, 128 foliage transmission, 256 flow particles/volume smoke, 512 shadowed volume/sun shafts/heat haze, 1024 camera and object motion blur, 2048 cascaded PCSS. Bloom, grade, AO, shafts and motion imply the composer.
+`?fx=N` temporary graphics bitmask (0–4095); an absent/invalid mask uses the current preset, except legacy `q=low|mid|high` defaults to 4095. Applying menu settings removes `q`/`fx` and retains other parameters. Bits: 1 bloom, 2 composer, 4 wet road, 8 grade, 16 surface maps/asphalt and leaf images/displaced procedural rocks/POM/paint flakes/photoscan, 32 GTAO, 64 road/lake/car reflections, 128 foliage transmission, 256 flow particles/volume smoke, 512 shadowed volume/sun shafts/heat haze, 1024 camera and object motion blur, 2048 cascaded PCSS. Bloom, grade, AO, shafts and motion imply the composer.
 
 ## src/core/loop.js
 ```js
@@ -39,7 +39,7 @@ Sources (keyboard, gamepad, touch) are kept apart and combined on every change:
 pedals take the max, steering is a clamped sum. A touch button never cancels a
 held key. `onAction(name, isDown)` fires on press **and** release for edge
 actions (camera, reset, pause, hud, map, headlights): handlers must act only when `isDown`.
-(Before M5 the camera key toggled twice per press and H never fired.)
+Keys other than Escape are not intercepted when an input, select, textarea, button or editable element has focus. (Before M5 the camera key toggled twice per press and H never fired.)
 
 ## src/core/diag.js
 ```js
@@ -59,7 +59,7 @@ createCameraRig({ camera, startMode, sampleTerrain? }) → {   // camera: THREE.
   camState: { mode: "drive"|"free", pos, look, orbitYaw, orbitPitch,
               yaw, pitch, dist, speed, kmh, freeVel },
   update(dt, look, actions, car),  // car = physics car (drive mode); free-fly otherwise
-  toggleMode() → mode,             // persists localStorage["valemoor.cam"]
+  toggleMode() → mode,             // persists localStorage["valemoor.cam"] when available
   reSnap(),                        // next drive frame snaps instead of springing
   setAspect(aspect)                // refit projection on resize/rotation
 }
@@ -206,13 +206,16 @@ DOM is written only when a value changes.
 
 ## src/ui/menu.js
 ```js
-createMenu({ doc?, economy, driver, options }) → {
-  el, isOpen, open(), close(), toggle(), escape(),   // escape(): garage → main, else toggle
+createMenu({ doc?, economy, driver, options, graphics? }) → {
+  el, isOpen, open(), close(), toggle(), escape(),   // escape(): submenu → main, else toggle
 }
 // options() → { camMode, autopilot, headlights, audio, onCamera(), onAutopilot(), onHeadlights(), onAudio() }
+// graphics → { initial, recommended, effective(), onApply(selection) → false|other }
+createGraphicsPanel({ doc, initial, recommended, effective?, onApply }) → {
+  el, show(), hide(), apply(), selection
+}
 ```
-Pause menu: Resume · Garage (12 cars, buy/select) · camera · autopilot · headlights · engine sound.
-The simulation is paused while open.
+Pause menu: Resume · Garage · Graphics · camera · autopilot · headlights · engine sound. The simulation is paused while open. The graphics panel validates each draft, shows a storage error if `onApply` returns false and keeps the current session open. Main's successful handler saves and reloads.
 
 ## src/ui/touch.js
 ```js
@@ -239,12 +242,21 @@ runSelfTests(game) → Promise<{ build, tier, pass, results:[{id,label,pass,deta
 ```
 `game` is `window.__game`. No PENDING entries remain (M4 closed t7).
 
-## src/render/renderer.js
+## src/render/settings.js and renderer.js
 ```js
-detectTier(override?) → "low"|"mid"|"high"   // explicit override or ?q=, else high; ?q=auto uses heuristics
-createRenderer(canvas, tier, { softShadows=false }?) → { renderer, size:{w,h,dpr}, resize() }
-// raw BasicShadowMap for PCSS when requested; otherwise hardware PCF
+GRAPHICS_KEY = "valemoor.graphics.v1"
+GRAPHICS_FIELDS, GRAPHICS_PRESETS, PRESET_LABELS
+recommendPreset(capabilities?) → "performance"|"balanced"|"high"
+inspectCapabilities(gl, win?, nav?) → { software, mobile, cores, memory, nativePixels, maxTextureSize, recommended }
+resolvePreference(raw, recommended?) → { mode, values }
+loadPreference(storage, recommended), savePreference(storage, selection, recommended) → preference | boolean
+legacyPreference(tier), tierFor(values), effectsFor(values), textureAnisotropy(quality, supported)
+aaSamples(value), viewSettings(value), sanitizeValues(values, fallback?)
+detectTier(override?) → "low"|"mid"|"high"   // explicit tier or conservative recommendation
+safePixelRatio(width, height, nativeDpr, scale, maxSize?) → number
+createRenderer(canvas, tier, { softShadows=false, renderScale=null, antialias=null }?) → { renderer, size:{w,h,dpr}, resize() }
 ```
+The eight fields are resolution, textures, shadows, reflections, antiAliasing, vegetation, viewDistance and postProcessing. Named presets ignore stored value overrides; Custom validates every field; Auto re-resolves for current capabilities. The recommendation is a heuristic, not a benchmark. Main-buffer sizing caps area at four million pixels, ratio at 2.5 and edge at the device limit. `renderScale=null` keeps legacy tier DPR caps. The renderer uses raw BasicShadowMap for PCSS when requested; otherwise hardware PCF.
 
 ## src/render/sky.js
 ```js
@@ -261,25 +273,26 @@ The visible dome combines analytic Rayleigh/Mie scattering with a raymarched 3-D
 
 ## src/render/post.js
 ```js
-// fx.js exports FX, ALL_FX=4095, NEEDS_COMPOSER, parseFx(search); post.js re-exports them.
-createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor, shadows?, getMoving?, getCar? }) → Promise<{
+// fx.js exports FX, ALL_FX=4095, NEEDS_COMPOSER, explicitFx(search), parseFx(search).
+// post.js re-exports FX, ALL_FX, NEEDS_COMPOSER and parseFx.
+createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor, shadows?, requestedSamples?, postQuality?, getMoving?, getCar? }) → Promise<{
   render(beforeRender?), resize(),
   info: { hdr, samples, bloom, grade, ao, gtao, volumetric, shadowedVolume, motion, objectMotion, heatHaze },
   grade, bloom, screen, objectMotion, dispose()
 }>
 ```
-Loads postprocessing addons after the first frame. HDR/4× MSAA fall back to LDR/no MSAA as appropriate. The screen pass shares beauty depth for GTAO, shadowed volumetric integration, shafts, localized heat haze and camera motion; a separate velocity/depth pass supplies rigid-object motion. `shadows.lights` provides raw or hardware-comparison depth maps and world-to-shadow matrices. `getMoving()` supplies the player assembly and traffic roots; `getCar()` supplies the heat source. Teleports invalidate history. Motion does not track vertex deformation.
+Loads postprocessing addons after the first frame. Float targets fall back to 8-bit; requested MSAA is clamped to device support. Integer drawing-buffer dimensions are shared by the composer, beauty depth, screen and velocity targets. The screen pass shares beauty depth for GTAO, shadowed volumetric integration, shafts, localized heat haze and camera motion; a separate velocity/depth pass supplies rigid-object motion. `shadows.lights` provides raw or hardware-comparison depth maps and world-to-shadow matrices. `getMoving()` supplies the player assembly and traffic roots; `getCar()` supplies the heat source and speed. Parked velocity rendering is skipped, with history invalidated and resized motion samplers detached until rendered. Teleports invalidate history. Motion does not track vertex deformation and uses front-sided opaque proxies.
 
 ## src/render/shadows.js
 ```js
-createShadows(sunLight, sunDir, tier, { soft=false }?) → {
+createShadows(sunLight, sunDir, tier, { soft=false, mapSizeOverride=null }?) → {
   mode: 'single', filter: 'pcf', cascades: 1, lights, follow(target), update(), register(), attach(), dispose(), extent, mapSize
 }
-createCascadedShadows({ scene, camera, sunLight, sunDir, tier, soft, CSM }) → {
+createCascadedShadows({ scene, camera, sunLight, sunDir, tier, soft, CSM, mapSizeOverride? }) → {
   mode: 'csm', filter: 'pcss'|'renderer-default', cascades, mapSize, csm, lights, attach(material), register(root), resize(), follow(), update(), dispose()
 }
 ```
-The default quality path uses the vendored three.js r188 CSM addon: three practical frustum splits on high, two on mid/low, faded transitions and texel-snapped light transforms. `attach` composes prior `onBeforeCompile` and cache-key hooks; register every new lit material, including garage swaps and loaded assets. `update` must follow the main camera and projection change before rendering. With `soft=true`, raw depth is used by an 8-tap blocker search and a 12-tap variable-radius PCF filter; the filter is injected per material rather than changing the global shadow chunk. The fallback in the game is a single player-following hardware-PCF shadow.
+High/Ultra shadow settings use the vendored three.js r188 CSM addon: three practical frustum splits on high, two on mid/low diagnostics, faded transitions and texel-snapped light transforms. `attach` composes prior `onBeforeCompile` and cache-key hooks; register every new lit material, including garage swaps and loaded assets. `update` must follow the main camera and projection change before rendering. With `soft=true`, raw depth is used by an 8-tap blocker search and a 12-tap variable-radius PCF filter; the filter is injected per material rather than changing the global shadow chunk. The fallback in the game is a single player-following hardware-PCF shadow.
 
 ## src/render graphics enhancements
 ```js
@@ -287,25 +300,29 @@ buildNoiseField(size=256, seed=1) → Float32Array
 createSurfaceMaps({ size=256, seed=1, anisotropy=1, kind='terrain' }) → { color, normal, roughness, height, dispose() }
 applyParallax(material, heightMap, { scale=0.035 }?) → uniforms|null
 applyCarFlake(material, strength=0.65) → uniforms
-createGraphics({ renderer, scene, camera, tier, bits, seed, assetRoad? }) → {
-  terrainMaps, asphaltMaps, asphaltScan, splatMaps, particles, smoke, carReflection, reflection, lakeReflection,
-  attachRoad(road), attachWater(water), attachVehicle(assembly), update(dt,car), renderReflection(car), dispose()
+createGraphics({ renderer, scene, camera, tier, bits, seed, assetRoad?, textureQuality?, reflectionQuality? }) → {
+  terrainMaps, asphaltMaps, asphaltScan, splatMaps, particles, smoke, carReflection, reflection, lakeReflection, anisotropy, textureTier,
+  attachRoad(road, { sampleHeight? }?), attachWater(water), attachVehicle(assembly), update(dt,car), renderReflection(car), dispose()
 }
-createPlanarCapture({ renderer, scene, camera, receiver, tier, scale=1 }) → { target, matrix, reflectedCamera, render(point), resize(), captures, dispose() }
-createRoadReflection({ renderer, scene, camera, road, tier }) → { render(car), resize(), target, uniforms, captures, dispose() }
-createLakeReflection({ renderer, scene, camera, water, tier }) → { render(), resize(), target, uniforms, captures, dispose() }|null
-createCarReflection({ renderer, scene, tier }) → { target, attach(assembly), render(car,now?), requestCapture(), cycles, face, dispose() }
+REFLECTION_QUALITY                 // per-preset bounded capture options, probe size and still interval
+createPlanarCapture({ renderer, scene, camera, receiver, tier, scale=1, physicalPixels?, maxSize?, samples? }) → { target, matrix, reflectedCamera, render(point, planeNormal?), resize(), captures, dispose() }
+createRoadReflection({ renderer, scene, camera, road, tier, captureOptions?, sampleHeight?, stillInterval? }) → { render(car), resize(), target, uniforms, captures, dispose() }
+createLakeReflection({ renderer, scene, camera, water, tier, captureOptions? }) → { render(), resize(), target, uniforms, captures, dispose() }|null
+createCarReflection({ renderer, scene, tier, sizeOverride? }) → { target, attach(assembly), render(car,now?), requestCapture(), cycles, face, dispose() }
 createFlowMap({ size=64, seed=1 }) → DataTexture
 sampleFlowMap(map, u, v, out?) → { x, z }
 createParticles({ scene, tier, seed }) → { points, update(dt,car), resize(height,dpr), capacity, active, flow:{map,strength,clock}, dispose() }
 createSmoke({ scene, tier, seed }) → { mesh, material, capacity, update(dt,car), active, dispose() }
-createObjectMotion({ renderer, camera, getMoving }) → { target, material, render(), finish(), resize(width,height,dpr), meshCount, hasHistory, dispose() }
+createObjectMotion({ renderer, camera, getMoving }) → { target, material, render(), finish(), resize(width,height,dpr), invalidate(), renders, meshCount, hasHistory, dispose() }
+tuneVehicleTextures(group, anisotropy)     // skips env and nearest-filter palette textures
 addFoliageScattering(material, sunDirection, strength?) → uniforms
 createSplatMaps({ size=128, seed=1, anisotropy=1 }) → { grass, soil, rock, snow, dispose() }
 applySplatMapping(material, maps) → uniforms
 createWind({ strength=0.38, direction=[0.86,0.51] }?) → { uniforms, attach(material), update(dt) }
 createWater({ scene, renderer, lakes, sky }) → { meshes, lakes, mode, uniforms, update(dt,cameraPosition), dispose() }
-createScreenController({ ShaderPass, camera, sunDir, sunColor, bits, shadows?, tier?, shadowCompare? }) → { pass, prepare(car?), finish(), resize(width,height,dpr), setObjectMotion(motion) }
+createScreenController({ ShaderPass, camera, sunDir, sunColor, bits, shadows?, tier?, shadowCompare? }) → {
+  pass, prepare(car?), finish(), resize(width,height,dpr), setObjectMotion(motion), bindObjectMotion(motion)
+}
 screenCompiles(gl, { volume=false, shadowCompare=false }?) → boolean
 injectPcss(fragmentShader) → patchedShader
 ```
@@ -396,15 +413,15 @@ Side effect: builds the terrain road field, including indexed nearest-road heigh
 ## src/world/poisson.js and props.js
 ```js
 createPoissonGrid(minDistance) → { minDistance, size, tryAdd(x,z) → boolean }
-buildFractalTree({ depth=3, seed=1 }) → { wood, foliage, depth, segments, tips }
+buildFractalTree({ depth=3, seed=1, cardsPerTip=3 }) → { wood, foliage, depth, segments, tips }
 createLeafTexture({ size=128, seed=1 }) → DataTexture
 createProps({ scene, tier, roads=null, scattering=false, sunDir=null, displacementMap=null,
-  imageLeaves=false, anisotropy=1, seed=0xa11ce }) → {
-  counts:{trees,rocks,roadside,broad,conifer,shrub,rock}, meshes:[],
+  imageLeaves=false, anisotropy=1, alphaToCoverage=false, seed=0xa11ce }) → {
+  counts:{trees,rocks,roadside,roadsideShrubs,broad,conifer,shrub,rock}, meshes:[],
   spacing:{trees,shrubs,rocks}, wind, leafTexture, leafAtlas, fractal:{depth,segments,tips}, update(dt), dispose()
 }
 ```
-Random dart candidates follow altitude, slope and forest/roadside masks; a spatial hash rejects points closer than each group's Poisson radius. Broadleaf and conifers share one tree grid; shrubs and rocks have separate grids. Road verges and lakes remain clear. Broadleaf wood recursively branches; crossed cards use a generated fallback or optional image atlas shared with their wind/alpha shadow. High-tier image foliage uses depth 4; other cases use depth 3. Generated rocks accept an optional vertex-displacement map. Caps per tier: broad 300/450/600, conifer 250/380/520, shrub 500/800/1100, rock 140/260 (low/mid/high).
+Random dart candidates follow altitude, slope and forest/roadside masks; a spatial hash rejects points closer than each group's Poisson radius. Broadleaf and conifers share one tree grid; shrubs and rocks have separate grids. Road verges and lakes remain clear. Broadleaf wood recursively branches; crossed canopy and shrub cards use a generated fallback or optional image atlas. Canopy wind/alpha also reaches its shadow. High/Ultra image foliage uses depth 4; Ultra uses four cards per tip. Generated rocks accept an optional vertex-displacement map. Caps low/mid/high/ultra: broad 300/450/600/750, conifer 250/380/520/650, shrub 500/800/1100/1400, rock 140/260/260/320.
 
 ## src/main.js (entry)
 Boots the scene, exposes `window.__game`:
@@ -413,13 +430,13 @@ Boots the scene, exposes `window.__game`:
   props, lakes, water, terrainMat, shadows, photoscans, sky, input, headlights,
   diag, camState, sound, economy, traffic, hud, menu, touch,
   driver, car, assembly, profile, attract, spawn,      // getters follow the live driver
-  fxBits, graphics, post,                              // post = composer or null until attached
+  fxBits, graphics, graphicsSettings, post,            // post = composer or null until attached
   step(n), tick(n), teleport(x, z) }
 ```
 Fixed step 1/60 s; the car integrates at 240 Hz inside each step. The attract
 autopilot drives until the first human input and resumes after 4 s idle. While
 the menu is open the simulation, traffic and engine sound are paused.
-Persists camera mode at `localStorage["valemoor.cam"]` and headlight state at `valemoor.lights`; the version-1 economy save remains `valemoor.save`. If `window.__SELFTEST__` is set (selftest.html), runs the suite and writes JSON into `#out`.
+Persists camera mode at `localStorage["valemoor.cam"]`, headlight state at `valemoor.lights` and graphics at `valemoor.graphics.v1`; the version-1 economy save remains `valemoor.save`. Unavailable storage does not prevent boot or camera switching. If `window.__SELFTEST__` is set (selftest.html), runs the suite and writes JSON into `#out`.
 
 ## M7 — rotation, portrait/landscape, colour grade
 
@@ -448,10 +465,10 @@ on touch devices held upright, and calls `onChange` on every change. `main.js` w
 - Speed FOV (58→70) and free-fly FOV (62) are unchanged in landscape.
 
 ### src/render/fx.js (pure)
-`FX` defines the 12 bit flags listed at the top of this file; `ALL_FX=4095`, `NEEDS_COMPOSER`, and `parseFx(search)` are re-exported by `post.js`.
+`FX` defines the 12 bit flags listed at the top of this file; `ALL_FX=4095`, `NEEDS_COMPOSER`, and `parseFx(search)` are re-exported by `post.js`. `explicitFx(search)` returns null for absent/invalid input and preserves an explicit zero; `parseFx` falls back to 4095.
 
 ### src/render/grade.js
-- `GRADE_SHADER`: display-space ShaderPass. Defaults: `uWarm 0.14`, `uCool 0.08`, `uContrast 0.13`, `uVignette 0.2`, `uSaturation 0.08`, `uGrain 0.012`.
+- `GRADE_SHADER`: display-space ShaderPass. Defaults: `uWarm 0.14`, `uCool 0.08`, `uContrast 0.13`, `uVignette 0.2`, `uSaturation 0.08`, `uGrain 0.002`, `uSharpness 0.12`; `uTexel` follows the drawing buffer.
 - `gradeCompiles(gl)`: compiles both stages on the live context. On failure the grade is skipped and `shader disabled:` is logged.
 
 ### post.js (changed)

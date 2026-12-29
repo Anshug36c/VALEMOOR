@@ -118,9 +118,12 @@ ok(eco.adjust(-1e9) === 0, "charge floors at zero");
 // ---------- menu + garage ----------
 const selectCalls = [];
 const driver = { setProfile: (id) => { selectCalls.push(id); return { id }; } };
-let camToggles = 0, apToggles = 0, audioToggles = 0, lightToggles = 0;
+let camToggles = 0, apToggles = 0, audioToggles = 0, lightToggles = 0, graphicsApplied = null;
+let graphicsBlocked = false;
 const menu = createMenu({
   economy: eco, driver,
+  graphics: { initial: { mode: "auto" }, recommended: "balanced", effective: () => "Current buffer: test",
+    onApply: (selection) => { if (graphicsBlocked) return false; graphicsApplied = selection; return true; } },
   options: () => ({ camMode: "drive", autopilot: true, audio: true, headlights: lightToggles % 2 === 1,
     onCamera: () => camToggles++, onAutopilot: () => apToggles++, onAudio: () => audioToggles++, onHeadlights: () => lightToggles++ }),
 });
@@ -152,6 +155,35 @@ menu.open(); document.querySelector('[data-act="garage"]').click();
 document.querySelector('#menu .car[data-id="stallion"]').click();
 ok(eco.owns("stallion") && selectCalls.at(-1) === "stallion", "garage purchase swaps car via driver.setProfile");
 menu.escape(); menu.escape();
+
+// Graphics submenu: preset, all eight independent controls, failure and back.
+menu.open(); document.querySelector('[data-act="graphics"]').click();
+const gfx = document.querySelector("#menu .graphics");
+const presetSelect = gfx.querySelector('[data-setting="preset"]');
+ok(!gfx.classList.contains("hidden") && gfx.querySelectorAll('select[data-setting]').length === 9 && presetSelect.value === "auto",
+  "graphics submenu exposes preset plus eight controls");
+const downOnSelect = new W.KeyboardEvent("keydown", { code: "ArrowDown", bubbles: true, cancelable: true });
+presetSelect.dispatchEvent(downOnSelect);
+ok(!downOnSelect.defaultPrevented && input.actions.brake === 0, "arrow keys remain available to native graphics selects");
+const spaceOnButton = new W.KeyboardEvent("keydown", { code: "Space", bubbles: true, cancelable: true });
+gfx.querySelector('[data-act="back"]').dispatchEvent(spaceOnButton);
+ok(!spaceOnButton.defaultPrevented && input.actions.handbrake === 0, "Space remains available to menu buttons");
+presetSelect.value = "high"; presetSelect.dispatchEvent(new W.Event("change", { bubbles: true }));
+ok(gfx.querySelector('[data-setting="textures"]').value === "high" && gfx.querySelector('[data-setting="antiAliasing"]').value === "4x",
+  "choosing High fills the actual quality fields");
+const antiAliasing = gfx.querySelector('[data-setting="antiAliasing"]');
+antiAliasing.value = "2x"; antiAliasing.dispatchEvent(new W.Event("change", { bubbles: true }));
+ok(presetSelect.value === "custom" && gfx.querySelector('[data-setting="textures"]').value === "high",
+  "editing one control switches to Custom without losing other choices");
+graphicsBlocked = true; gfx.querySelector('[data-act="graphics-apply"]').click();
+ok(/Could not save/.test(gfx.querySelector('[data-k="graphics-status"]').textContent) && !graphicsApplied,
+  "blocked storage reports failure and keeps the menu open");
+graphicsBlocked = false; gfx.querySelector('[data-act="graphics-apply"]').click();
+ok(graphicsApplied?.mode === "custom" && graphicsApplied.values.antiAliasing === "2x" && graphicsApplied.values.textures === "high",
+  "Apply submits the selected custom settings");
+menu.escape();
+ok(menu.isOpen && gfx.classList.contains("hidden"), "Esc returns from Graphics to the pause menu");
+menu.escape();
 
 // ---------- touch ----------
 ok(touchWanted("?touch=1", false) && !touchWanted("", false) && touchWanted("", true) && !touchWanted("?touch=0", true), "touch visibility rules");

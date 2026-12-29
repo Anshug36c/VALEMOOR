@@ -38,7 +38,7 @@ export async function runAsphaltSection({ ok, THREE: T }) {
     ok(status === "ready" && scan.status === "ready" && f.mat.userData.asphaltSource === "polyhaven-asphalt-04" &&
        f.mat.map === textures[0] && f.mat.normalMap === textures[1] && f.mat.roughnessMap === packed && packed === textures[2] &&
        textures[0].colorSpace === T.SRGBColorSpace && textures[1].colorSpace === T.NoColorSpace &&
-       textures.every((tex) => tex.wrapS === T.RepeatWrapping && Math.abs(tex.repeat.x - 12 / 4.04) < 1e-9 && tex.anisotropy === 8),
+       textures.every((tex) => tex.wrapS === T.RepeatWrapping && Math.abs(tex.repeat.x - 12 / 4.04) < 1e-9 && tex.anisotropy === 16),
       "asphalt: all maps install atomically with physical tiling, colour space and packed height/roughness");
     scan.dispose(); scan.dispose();
     ok(f.mat.map === originals[0] && f.mat.normalMap === originals[1] && f.mat.roughnessMap === originals[2] &&

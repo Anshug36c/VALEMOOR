@@ -3,8 +3,8 @@
 // car is hidden during capture to avoid sampling the texture being written.
 import * as THREE from "three";
 
-export function createCarReflection({ renderer, scene, tier = "high" }) {
-  const size = tier === "high" ? 128 : tier === "mid" ? 64 : 32;
+export function createCarReflection({ renderer, scene, tier = "high", sizeOverride = null }) {
+  const size = sizeOverride || (tier === "high" ? 128 : tier === "mid" ? 64 : 32);
   const hdr = !!renderer.getContext().getExtension("EXT_color_buffer_float");
   const target = new THREE.WebGLCubeRenderTarget(size, { type: hdr ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: true });
   target.texture.name = "valemoor.dynamic-car-reflection";

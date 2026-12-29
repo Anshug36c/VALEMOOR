@@ -16,7 +16,7 @@ export function runGraphicsSection({ ok, THREE, road, chunksMod }) {
   const oldLocation = globalThis.location;
   globalThis.location = { search: "" };
   try {
-    ok(detectTier() === "high" && detectTier("low") === "low", "graphics: highest tier by default, with explicit lower-tier override");
+    ok(detectTier() === "low" && detectTier("low") === "low", "graphics: no WebGL probe chooses a conservative tier; explicit override still works");
     globalThis.location.search = "?q=mid";
     ok(detectTier() === "mid", "graphics: quality override is read from the URL");
   } finally {
@@ -104,12 +104,35 @@ export function runGraphicsSection({ ok, THREE, road, chunksMod }) {
     const reflectedShader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
     surface.material.onBeforeCompile(reflectedShader, renderer);
     ok(reflectedShader.fragmentShader.includes("roadReflected") && reflectedShader.uniforms.uRoadReflection.value === reflection.target.texture, "reflection: projection is bound to the road material");
+    // A failed capture must retain the previous matrix/centre as well as
+    // restoring renderer state; otherwise the old image is projected wrongly.
+    const lastMatrix = reflection.uniforms.uRoadReflectionMatrix.value.clone();
+    const lastCenter = reflection.uniforms.uRoadReflectionCenter.value.clone();
+    camera.position.x += 1; camera.lookAt(0, 0, 0); camera.updateMatrixWorld();
     renderer.render = () => { throw new Error("simulated render failure"); };
     let threw = false;
     try { reflection.render({ x: 0, y: 0, z: 0 }); } catch (_) { threw = true; }
-    ok(threw && surface.visible && target === null && renderer.xr.enabled && renderer.shadowMap.autoUpdate, "reflection: state is restored even if the mirrored render fails");
+    ok(threw && surface.visible && target === null && renderer.xr.enabled && renderer.shadowMap.autoUpdate &&
+      reflection.uniforms.uRoadReflectionMatrix.value.equals(lastMatrix) && reflection.uniforms.uRoadReflectionCenter.value.equals(lastCenter),
+      "reflection: failed capture restores state and keeps the last image projection");
     reflection.dispose();
     ok(surface.material.onBeforeCompile === previousCompile && surface.material.customProgramCacheKey === previousCacheKey && !surface.material.userData.planarReflection, "reflection: dispose restores the original material hooks");
+
+    calls = 0;
+    renderer.render = () => { calls++; };
+    renderer.getPixelRatio = () => 2;
+    const banked = createRoadReflection({ renderer, scene: reflectionScene, camera, road: surface, tier: "high",
+      sampleHeight: (x, z) => 0.1 * x + 0.05 * z, stillInterval: 3,
+      captureOptions: { physicalPixels: true, scale: 1, maxSize: 1000 } });
+    const parked = { x: 0, y: 0, z: 0, speed: 0 };
+    const first = banked.render(parked), skipped = !banked.render(parked) && !banked.render(parked);
+    const normal = banked.uniforms.uRoadReflectionNormal.value;
+    ok(first && skipped && calls === 1 && normal.x < -0.09 && normal.z < -0.04 && normal.y > 0.99 &&
+      banked.target.width === 1000 && banked.target.height === 563,
+      "reflection: bank-aware plane, physical-pixel capture and still-frame reuse are bounded");
+    camera.position.x += 0.1;
+    ok(banked.render(parked) && calls === 2, "reflection: camera movement immediately refreshes the road capture");
+    banked.dispose();
   } finally {
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;

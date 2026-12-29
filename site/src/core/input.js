@@ -50,6 +50,9 @@ export function createInput({ canvas, onAction }) {
     if (e.repeat) return;
     const action = KEY_MAP[e.code];
     if (!action) return;
+    // Let native controls receive arrows, letters and Space while the pause
+    // menu has focus; Escape remains the global back/pause action.
+    if (action !== "pause" && e.target?.closest?.("input, select, textarea, button, [contenteditable]:not([contenteditable='false'])")) return;
     e.preventDefault();
     if (EDGE_ACTIONS.has(action)) {
       if (!pressed.has(action)) {

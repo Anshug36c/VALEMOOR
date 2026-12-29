@@ -4,11 +4,11 @@
 import * as THREE from "three";
 import { createPlanarCapture } from "./planar-capture.js";
 
-export function createLakeReflection({ renderer, scene, camera, water, tier = "high" }) {
+export function createLakeReflection({ renderer, scene, camera, water, tier = "high", captureOptions = null }) {
   const mesh = water?.meshes?.[0], uniforms = mesh?.material?.uniforms;
   if (!mesh || !uniforms?.uWaterReflection) return null;
   const capture = createPlanarCapture({ renderer, scene, camera, receiver: mesh, tier,
-    scale: tier === "high" ? 0.65 : tier === "mid" ? 0.5 : 0.4 });
+    scale: tier === "high" ? 0.65 : tier === "mid" ? 0.5 : 0.4, ...captureOptions });
   capture.target.texture.name = "valemoor.planar-lake-reflection";
   uniforms.uWaterReflection.value = capture.target.texture;
   uniforms.uWaterReflectionMatrix.value = capture.matrix;

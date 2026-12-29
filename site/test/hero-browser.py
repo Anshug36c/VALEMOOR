@@ -260,6 +260,7 @@ def test_effect_lifecycle(browser, base):
       const a=g.assembly, paint=a.materials.paintMat;let glass=null;
       a.group.traverse(o=>{for(const m of(Array.isArray(o.material)?o.material:[o.material]))if(m?.name==='Glass')glass=m;});
       g.input.simulate('KeyL',true);g.input.simulate('KeyL',false);g.step(1);
+      g.car.speed=20;g.post.render(); // exercise velocity tracking while moving
       return {cycles,fallback,status,asset:a.asset,lights:g.headlights.enabled && g.headlights.spots.every(s=>s.visible),oldRemoved:!g.shadows.csm.shaders.has(oldPaint),
         oldDetached:old.group.parent===null,csm:g.shadows.csm.shaders.has(paint),flake:!!paint.userData.flake,
         reflection:paint.envMap===target,targetDisposed,motion:g.post.objectMotion.meshCount,

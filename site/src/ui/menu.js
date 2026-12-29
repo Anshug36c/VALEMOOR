@@ -4,10 +4,11 @@
 import { FLEET } from "../vehicle/fleet.js";
 import { priceOf } from "../core/economy.js";
 import { fmtCredits } from "./hud.js";
+import { createGraphicsPanel } from "./graphics-panel.js";
 
 const CLS_LABEL = { super: "Supercar", gt: "GT", muscle: "Muscle", truck: "Pickup", van: "Van", suv: "SUV" };
 
-export function createMenu({ doc = document, economy, driver, options }) {
+export function createMenu({ doc = document, economy, driver, options, graphics = null }) {
   const root = doc.createElement("div");
   root.id = "menu";
   root.className = "overlay hidden";
@@ -20,6 +21,7 @@ export function createMenu({ doc = document, economy, driver, options }) {
     '<div class="menu-main">' +
     '<button type="button" data-act="resume">Resume <kbd>Esc</kbd></button>' +
     '<button type="button" data-act="garage">Garage</button>' +
+    (graphics ? '<button type="button" data-act="graphics">Graphics</button>' : '') +
     '<button type="button" data-act="camera"></button>' +
     '<button type="button" data-act="autopilot"></button>' +
     '<button type="button" data-act="headlights"></button>' +
@@ -38,6 +40,8 @@ export function createMenu({ doc = document, economy, driver, options }) {
   const carsEl = q(".cars");
   const walletEl = q('[data-k="wallet"]');
   const statusEl = q('[data-k="status"]');
+  const graphicsPanel = graphics ? createGraphicsPanel({ doc, ...graphics }) : null;
+  if (graphicsPanel) root.querySelector(".panel").appendChild(graphicsPanel.el);
   let open = false;
   let lastFocus = null;
 
@@ -75,6 +79,7 @@ export function createMenu({ doc = document, economy, driver, options }) {
 
   function showMain() {
     garage.classList.add("hidden");
+    graphicsPanel?.hide();
     mainBtns.classList.remove("hidden");
     labelToggles();
     setStatus("");
@@ -83,10 +88,19 @@ export function createMenu({ doc = document, economy, driver, options }) {
 
   function showGarage() {
     mainBtns.classList.add("hidden");
+    graphicsPanel?.hide();
     garage.classList.remove("hidden");
     renderGarage();
     setStatus("");
     carsEl.querySelector(".selected, .car")?.focus();
+  }
+
+  function showGraphics() {
+    if (!graphicsPanel) return;
+    mainBtns.classList.add("hidden");
+    garage.classList.add("hidden");
+    root.querySelector(".panel").scrollTop = 0;
+    graphicsPanel.show();
   }
 
   function pickCar(id) {
@@ -123,6 +137,8 @@ export function createMenu({ doc = document, economy, driver, options }) {
     if (!act) return;
     if (act === "resume") return api.close();
     if (act === "garage") return showGarage();
+    if (act === "graphics") return showGraphics();
+    if (act === "graphics-apply") return graphicsPanel?.apply();
     if (act === "back") return showMain();
     if (act === "camera") options().onCamera();
     if (act === "autopilot") options().onAutopilot();
@@ -152,9 +168,9 @@ export function createMenu({ doc = document, economy, driver, options }) {
       if (open) api.close();
       else api.open();
     },
-    /** Esc: back out of the garage first, otherwise toggle the menu. */
+    /** Esc: back out of a submenu first, otherwise toggle the menu. */
     escape() {
-      if (open && !garage.classList.contains("hidden")) showMain();
+      if (open && (!garage.classList.contains("hidden") || (graphicsPanel && !graphicsPanel.el.classList.contains("hidden")))) showMain();
       else api.toggle();
     },
     /** Test hook: open the garage view directly. */

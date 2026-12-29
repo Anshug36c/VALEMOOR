@@ -26,7 +26,7 @@ export function createSplatMaps({ size = 128, seed = 1, anisotropy = 1 } = {}) {
     tex.magFilter = THREE.LinearFilter;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.generateMipmaps = true;
-    tex.anisotropy = Math.max(1, Math.min(8, anisotropy || 1));
+    tex.anisotropy = Math.max(1, Math.min(16, anisotropy || 1));
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.needsUpdate = true;
     maps[names[layer]] = tex;

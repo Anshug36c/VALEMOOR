@@ -17,13 +17,15 @@ export const FX = Object.freeze({
 export const ALL_FX = Object.values(FX).reduce((a, b) => a | b, 0);
 export const NEEDS_COMPOSER = FX.BLOOM | FX.POST | FX.GRADE | FX.AO | FX.VOLUMETRIC | FX.MOTION;
 
-export function parseFx(search) {
+// null means absent or invalid; zero is a valid, explicitly requested mask.
+export function explicitFx(search) {
   const raw = new URLSearchParams(search).get("fx");
   if (raw !== null && /^(0|[1-9][0-9]*)$/.test(raw)) {
     const mask = Number(raw);
     if (Number.isSafeInteger(mask) && mask <= ALL_FX) return mask;
   }
-  // This project is configured for visual quality; ?fx=0 is available for
-  // devices that cannot maintain a comfortable frame rate.
-  return ALL_FX;
+  return null;
 }
+
+// Legacy diagnostic callers retain their historical full-effects fallback.
+export function parseFx(search) { return explicitFx(search) ?? ALL_FX; }

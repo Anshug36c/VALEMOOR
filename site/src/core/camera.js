@@ -147,7 +147,7 @@ export function createCameraRig({ camera, startMode = "drive", sampleTerrain = n
 
   function toggleMode() {
     camState.mode = camState.mode === "free" ? "drive" : "free";
-    localStorage.setItem("valemoor.cam", camState.mode);
+    try { localStorage.setItem("valemoor.cam", camState.mode); } catch { /* storage is optional */ }
     snapped = false; // re-snap when returning to chase
     if (camState.mode === "free") {
       camState.freeVel.set(0, 0, 0);

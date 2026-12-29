@@ -1,8 +1,8 @@
 # Photorealism upgrade: audit and implementation plan
 
-## M13 status
+## M14 status
 
-This is an incremental upgrade, not completion of the reference target. Eight credited detailed player cars, optional scanned asphalt and image-based broadleaf cutouts, distant terrain, road clearance, banked contact, simple traffic wheels and headlight beams are implemented with fallbacks. The world, traffic, physics, vegetation and visual effects remain approximations; the supplied images have not been matched. See [PROGRESS.md](PROGRESS.md) for tests and [UNVERIFIED.md](UNVERIFIED.md) for measured contact/camera issues, asset and device limitations. The ordered gates below remain a roadmap; sections describing the baseline are historical.
+This is an incremental upgrade, not completion of the reference target. Eight credited detailed player cars, optional scanned asphalt and image-based foliage, distant terrain, road clearance, banked contact, simple traffic wheels and headlight beams are implemented with fallbacks. M14 adds persistent graphics presets and controls, conservative automatic selection, less parked blur/grain and more accurate local road-reflection alignment. The world, traffic, physics, vegetation and effects remain approximations; the supplied images have not been matched. No physical-device FPS, battery or thermal results are available. See [PROGRESS.md](PROGRESS.md) for tests and [UNVERIFIED.md](UNVERIFIED.md) for limitations. The ordered gates below remain a roadmap; sections describing the baseline are historical.
 
 ## Baseline audit (M12)
 

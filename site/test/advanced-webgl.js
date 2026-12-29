@@ -10,7 +10,7 @@ async () => {
   const shot=()=>{g.shadows.update();g.renderer.setRenderTarget(null);g.renderer.render(g.scene,g.camera);return snap();};
   const postShot=()=>{g.shadows.update();g.post.render();return snap();};
   g.renderer.shadowMap.autoUpdate=false;
-  const car=g.car, dx=Math.cos(car.heading), dz=Math.sin(car.heading);
+  const car=g.car, oldSpeed=car.speed, dx=Math.cos(car.heading), dz=Math.sin(car.heading);
   const road=g.scene.getObjectByName('road').material, pom=road.userData.parallax;
   g.assembly.group.visible=false;
   g.camera.position.set(car.x-dx*9,car.y+2.3,car.z-dz*9);
@@ -49,6 +49,7 @@ async () => {
   g.photoscans.meshes.forEach(m=>m.visible=true);const photoDiff=diff(noPhoto,shot());
 
   g.assembly.group.visible=true;
+  car.speed=25; // heat and motion now fade to zero for a parked car
   g.camera.position.set(car.x-dx*10,car.y+3.2,car.z-dz*10);
   g.camera.lookAt(car.x,car.y+0.6,car.z);
   u.uAo.value=u.uRays.value=u.uMotion.value=0;u.uHeatStrength.value=0;const noHeat=postShot();
@@ -71,8 +72,8 @@ async () => {
   let velocityPixels=0,movingPixels=0;
   for(let i=0;i<arr.length;i+=4)if(arr[i+3]>128){velocityPixels++;if(Math.abs(arr[i]-128)>2||Math.abs(arr[i+1]-128)>2)movingPixels++;}
   g.assembly.group.remove(checker);checker.geometry.dispose();checker.material.dispose();tex.dispose();
-  g.camera.position.copy(oldCamPos);g.camera.quaternion.copy(oldCamQuat);
-  u.uAo.value=u.uRays.value=u.uMotion.value=u.uObjectMotion.value=1;u.uHeatStrength.value=0.006;
+  g.camera.position.copy(oldCamPos);g.camera.quaternion.copy(oldCamQuat);car.speed=oldSpeed;
+  u.uAo.value=u.uRays.value=u.uMotion.value=u.uObjectMotion.value=1;u.uHeatStrength.value=0.0012;
   g.renderer.shadowMap.autoUpdate=oldShadow;
   return {parallax,flake,csm,smoke:smokeDiff,smokeActive:smoke.active,photo:photoDiff,heat,heatVisibility,objectBlur,velocityPixels,movingPixels, gl:gl.getError(),
    cubeCycles:g.graphics.carReflection.cycles,cubeAssigned:paint.envMap===g.graphics.carReflection.target.texture};

@@ -151,6 +151,12 @@ console.log("\n[4] props");
     if (terrain.roadInfluenceAt(x, z) > 0.2) vergeClear = false;
   }
   ok(vergeClear, "roadside groves stay clear of the driving verge");
+  let shrubsClear = props.counts.roadsideShrubs > 50;
+  for (let i = 0; i < props.counts.roadsideShrubs; i++) {
+    props.meshes[4].getMatrixAt(i, roadsideMatrix);
+    if (terrain.roadInfluenceAt(roadsideMatrix.elements[12], roadsideMatrix.elements[14]) > 0.2) shrubsClear = false;
+  }
+  ok(shrubsClear, `roadside shrubs (${props.counts.roadsideShrubs}) retain the clear driving verge`);
   let finite = true;
   for (const m of props.meshes) {
     const arr = m.instanceMatrix.array;
@@ -177,6 +183,7 @@ await (await import("./horizon-section.mjs")).runHorizonSection({ ok, THREE });
 (await import("./road-clearance-section.mjs")).runRoadClearanceSection({ ok, THREE, terrain });
 (await import("./road-markings-section.mjs")).runRoadMarkingsSection({ ok, terrain });
 (await import("./road-contact-section.mjs")).runRoadContactSection({ ok, THREE, terrain });
+(await import("./graphics-settings-section.mjs")).runGraphicsSettingsSection({ ok, THREE });
 
 console.log(`\n${fail === 0 ? "ALL PASS" : "FAILURES"}: ${pass} passed, ${fail} failed\n`);
 process.exit(fail === 0 ? 0 : 1);

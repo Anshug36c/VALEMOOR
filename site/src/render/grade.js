@@ -1,3 +1,4 @@
+import * as THREE from "three";
 import { shaderCompiles } from "./glcheck.js";
 // Colour grade (M7, fx bit 8): a display-space pass after the output stage.
 // Warm highlights and cool shadows (golden-hour split tone), a soft S-curve for
@@ -11,7 +12,9 @@ export const GRADE_SHADER = {
     uContrast: { value: 0.13 },  // S-curve blend, 0..1
     uVignette: { value: 0.2 },   // edge darkening, 0..1
     uSaturation: { value: 0.08 },
-    uGrain: { value: 0.012 },
+    uGrain: { value: 0.002 },
+    uSharpness: { value: 0.12 },
+    uTexel: { value: new THREE.Vector2(1, 1) },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -27,10 +30,25 @@ export const GRADE_SHADER = {
     uniform float uVignette;
     uniform float uSaturation;
     uniform float uGrain;
+    uniform float uSharpness;
+    uniform vec2 uTexel;
     varying vec2 vUv;
     void main() {
       vec4 tex = texture2D(tDiffuse, vUv);
       vec3 c = clamp(tex.rgb, 0.0, 1.0);
+      // Modest contrast-limited sharpening: avoid boosting noise in flat
+      // regions or overshooting strong silhouettes into bright/dark halos.
+      if (uSharpness > 0.001) {
+        vec3 n = texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb;
+        vec3 s = texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb;
+        vec3 e = texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb;
+        vec3 w = texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb;
+        vec3 lo = min(c, min(min(n, s), min(e, w)));
+        vec3 hi = max(c, max(max(n, s), max(e, w)));
+        float contrast = dot(hi - lo, vec3(0.2126, 0.7152, 0.0722));
+        float gate = smoothstep(0.012, 0.055, contrast) * (1.0 - smoothstep(0.18, 0.42, contrast));
+        c = clamp(c + (c - (n + s + e + w) * 0.25) * uSharpness * gate, lo, hi);
+      }
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
       vec3 warm = vec3(1.0, 0.93, 0.8);
       vec3 cool = vec3(0.84, 0.93, 1.0);

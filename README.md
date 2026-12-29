@@ -6,7 +6,7 @@ A playable open-world 3D driving sandbox for the browser, built with JavaScript 
 
 Eight player cars use individually credited local 3D models, with procedural cars as fallbacks; four profiles and traffic remain procedural. The world combines banked spline roads, streamed terrain, distant mountains, a lake and instanced vegetation. Optional locally bundled asphalt, leaf imagery and rock scans supplement the procedural materials. The renderer includes cascaded PCSS shadows, screen-space GTAO, planar and cube reflections, volumetric-light approximation, bloom and motion blur.
 
-These are real-time approximations, not a claim of photorealistic parity with the supplied references. The default is demanding high quality; try `?q=low&fx=0` for a lighter configuration, or add `&hero=0` for a procedural player car. Physical-GPU and mobile performance have not been verified.
+These are real-time approximations, not a claim of photorealistic parity with the supplied references. Graphics start with a conservative automatic recommendation; open **Pause → Graphics** to choose Performance, Balanced, High or Ultra, or adjust eight individual controls. Applying reloads the game and resets position while saving garage and credits. `?q=low&fx=0` remains a lighter diagnostic configuration, and `&hero=0` uses a procedural player car. Physical-GPU and mobile performance have not been verified.
 
 ## Run locally
 
