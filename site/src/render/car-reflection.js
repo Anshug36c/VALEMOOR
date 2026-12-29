@@ -50,7 +50,11 @@ export function createCarReflection({ renderer, scene, tier = "high" }) {
     }
   }
   return {
-    target, attach, render, get cycles() { return cycles; }, get face() { return face; },
+    target, attach, render,
+    // Schedule the next capture on a normal render without interrupting an
+    // in-flight cycle. Also useful when diagnosing all six face costs.
+    requestCapture() { if (!disposed) nextCapture = 0; },
+    get cycles() { return cycles; }, get face() { return face; },
     dispose() {
       if (disposed) return;
       disposed = true;

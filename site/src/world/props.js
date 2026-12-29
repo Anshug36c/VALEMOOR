@@ -8,6 +8,7 @@ import { createPoissonGrid } from "./poisson.js";
 import { addFoliageScattering } from "../render/scattering.js";
 import { createWind } from "../render/wind.js";
 import { buildFractalTree, createLeafTexture } from "./fractal-tree.js";
+import { createLeafAtlas } from "./leaf-atlas.js";
 
 const VERGE = 0.2; // road influence above this keeps vegetation out (~12 m from centreline)
 const UP = new THREE.Vector3(0, 1, 0);
@@ -88,7 +89,8 @@ function instanced(geo, mat, cap, shadow) {
   return m;
 }
 
-export function createProps({ scene, tier, roads = null, scattering = false, sunDir = null, displacementMap = null, seed = 0xa11ce }) {
+export function createProps({ scene, tier, roads = null, scattering = false, sunDir = null, displacementMap = null,
+  imageLeaves = false, anisotropy = 1, seed = 0xa11ce }) {
   const rng = mulberry32(seed);
   const caps = {
     broad: tier === "low" ? 300 : tier === "mid" ? 450 : 600,
@@ -97,7 +99,7 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
     rock: tier === "low" ? 140 : 260,
   };
 
-  const fractal = buildFractalTree({ depth: 3, seed: seed ^ 0x7ee5 });
+  const fractal = buildFractalTree({ depth: imageLeaves && tier === "high" ? 4 : 3, seed: seed ^ 0x7ee5 });
   const trunkGeo = fractal.wood;
   const canopyGeo = fractal.foliage;
   const leafTexture = createLeafTexture({ seed: seed ^ 0x1eaf });
@@ -125,6 +127,7 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
   const windDepth = wind.attach(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
   const windLeafDepth = wind.attach(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking,
     map: leafTexture, alphaTest: 0.48, side: THREE.DoubleSide }));
+  const leafAtlas = imageLeaves ? createLeafAtlas({ material: canopyMat, shadowMaterial: windLeafDepth, anisotropy }) : null;
 
   const broadTrunks = instanced(trunkGeo, barkMat, caps.broad, true);
   const broadCanopies = instanced(canopyGeo, canopyMat, caps.broad, true);
@@ -258,11 +261,13 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
 
   return {
     counts: { trees: n.broad + n.conifer, rocks: n.rock, roadside, ...counts },
-    meshes: all, wind, leafTexture,
+    meshes: all, wind, leafAtlas,
+    get leafTexture() { return canopyMat.map; },
     fractal: { depth: fractal.depth, segments: fractal.segments, tips: fractal.tips },
     spacing: { trees: treeGrid.minDistance, shrubs: grids.shrub.minDistance, rocks: grids.rock.minDistance },
     update(dt) { wind.update(dt); },
     dispose() {
+      leafAtlas?.dispose();
       for (const mesh of all) scene.remove(mesh);
       [trunkGeo, coniferTrunkGeo, canopyGeo, coniferGeo, shrubGeo, rockGeo].forEach((g) => g.dispose());
       [barkMat, canopyMat, coniferMat, shrubMat, rockMat, windDepth, windLeafDepth].forEach((mat) => mat.dispose());

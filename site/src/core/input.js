@@ -12,9 +12,9 @@ const KEY_MAP = {
   ShiftLeft: "nitro", ShiftRight: "nitro",
   KeyE: "ignition", KeyF: "enterExit",
   KeyC: "camera", KeyM: "map", KeyR: "reset",
-  KeyH: "hud", Escape: "pause",
+  KeyH: "hud", KeyL: "headlights", Escape: "pause",
 };
-const EDGE_ACTIONS = new Set(["camera", "reset", "pause", "hud", "map"]);
+const EDGE_ACTIONS = new Set(["camera", "reset", "pause", "hud", "map", "headlights"]);
 const DEAD_ZONE = 0.16;
 
 export function createInput({ canvas, onAction }) {

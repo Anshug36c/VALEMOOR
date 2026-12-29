@@ -22,6 +22,7 @@ export function createMenu({ doc = document, economy, driver, options }) {
     '<button type="button" data-act="garage">Garage</button>' +
     '<button type="button" data-act="camera"></button>' +
     '<button type="button" data-act="autopilot"></button>' +
+    '<button type="button" data-act="headlights"></button>' +
     '<button type="button" data-act="audio"></button>' +
     '</div>' +
     '<div class="garage hidden"><div class="garage-head"><h3>Garage</h3>' +
@@ -48,6 +49,7 @@ export function createMenu({ doc = document, economy, driver, options }) {
     const o = options();
     q('[data-act="camera"]').textContent = "Camera: " + (o.camMode === "drive" ? "chase" : "free-fly") + " (C)";
     q('[data-act="autopilot"]').textContent = "Autopilot: " + (o.autopilot ? "on" : "off");
+    q('[data-act="headlights"]').textContent = "Headlights: " + (o.headlights ? "on" : "off") + " (L)";
     q('[data-act="audio"]').textContent = "Engine sound: " + (o.audio ? "on" : "off");
   }
 
@@ -101,7 +103,17 @@ export function createMenu({ doc = document, economy, driver, options }) {
     economy.select(id);
     driver.setProfile(id);
     renderGarage();
-    setStatus(p.name + " is now your car.");
+    if (driver.visualStatus === "loading") {
+      const request = driver.visualReady;
+      setStatus(p.name + " selected. Loading its detailed model…");
+      request.then((status) => {
+        if (driver.visualReady !== request || driver.profile.id !== id) return;
+        setStatus(status === "fallback" ? p.name + " selected; using the procedural fallback."
+          : p.name + " is now your car.");
+      });
+    } else {
+      setStatus(p.name + " is now your car.");
+    }
   }
 
   root.addEventListener("click", (e) => {
@@ -114,12 +126,14 @@ export function createMenu({ doc = document, economy, driver, options }) {
     if (act === "back") return showMain();
     if (act === "camera") options().onCamera();
     if (act === "autopilot") options().onAutopilot();
+    if (act === "headlights") options().onHeadlights?.();
     if (act === "audio") options().onAudio();
     labelToggles();
   });
 
   const api = {
     el: root,
+    refreshOptions: labelToggles,
     get isOpen() { return open; },
     open() {
       if (open) return;

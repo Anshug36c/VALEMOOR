@@ -11,6 +11,7 @@ const HOLD = [
 ];
 const TAP = [
   { id: "camera", label: "CAM", name: "camera", cls: "t-cam" },
+  { id: "headlights", label: "LIGHT", name: "headlights", cls: "t-light" },
   { id: "menu", label: "MENU", name: "pause", cls: "t-menu" },
 ];
 

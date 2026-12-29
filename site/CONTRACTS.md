@@ -7,7 +7,10 @@ Flags (URL query): `?q=low|mid|high|auto` tier override (default high; auto uses
 camera mode (`drive`|`free`; legacy `cinematic` = `drive`) · `?stats=1` HUD ·
 `?auto=0` disables attract autopilot · `?audio=0` mutes engine audio ·
 `?traffic=0` no traffic · `?touch=1|0` force touch controls on/off ·
-`?fx=N` graphics bitmask (0–4095; default 4095 on all tiers). Bits: 1 bloom, 2 composer, 4 wet road, 8 grade, 16 surface maps/displaced procedural rocks/POM/paint flakes/photoscan, 32 GTAO, 64 road/lake/car reflections, 128 foliage transmission, 256 flow particles/volume smoke, 512 shadowed volume/sun shafts/heat haze, 1024 camera and object motion blur, 2048 cascaded PCSS. Bloom, grade, AO, shafts and motion imply the composer.
+`?hero=0`, `?asphalt=0`, `?foliage=0`, `?horizon=0` disable the respective optional assets/background ·
+`?roadclearance=0` disables visual road clearance and fine-ground contact · `?roadcontact=0` disables all bank/fine contact ·
+`?groundcontact=0` disables only the fine-ground driver blend ·
+`?fx=N` graphics bitmask (0–4095; default 4095 on all tiers). Bits: 1 bloom, 2 composer, 4 wet road, 8 grade, 16 surface maps/asphalt and leaf images/displaced procedural rocks/POM/paint flakes/photoscan, 32 GTAO, 64 road/lake/car reflections, 128 foliage transmission, 256 flow particles/volume smoke, 512 shadowed volume/sun shafts/heat haze, 1024 camera and object motion blur, 2048 cascaded PCSS. Bloom, grade, AO, shafts and motion imply the composer.
 
 ## src/core/loop.js
 ```js
@@ -27,7 +30,7 @@ createInput({ canvas, onAction }) → {
   update(),                            // gamepad poll + combine (once per fixed step)
   consumeLook() → { dx, dy },          // drains pointer/touch drag delta
   setVirtual(name, down),              // touch hold buttons: throttle|brake|steerLeft|steerRight|handbrake|nitro
-  tap(name),                           // touch edge buttons: camera|pause|reset|hud
+  tap(name),                           // edge action forwarded to onAction
   simulate(code, down),                // selftest hook — emits real handlers
   dispose()
 }
@@ -35,7 +38,7 @@ createInput({ canvas, onAction }) → {
 Sources (keyboard, gamepad, touch) are kept apart and combined on every change:
 pedals take the max, steering is a clamped sum. A touch button never cancels a
 held key. `onAction(name, isDown)` fires on press **and** release for edge
-actions (camera, reset, pause, hud, map): handlers must act only when `isDown`.
+actions (camera, reset, pause, hud, map, headlights): handlers must act only when `isDown`.
 (Before M5 the camera key toggled twice per press and H never fired.)
 
 ## src/core/diag.js
@@ -52,17 +55,16 @@ window.__diag() → { build, tier, fps, frameMs:{p50,p95,max}, drawCalls,
 
 ## src/core/camera.js
 ```js
-createCameraRig({ camera, startMode }) → {   // camera: THREE.PerspectiveCamera
+createCameraRig({ camera, startMode, sampleTerrain? }) → {   // camera: THREE.PerspectiveCamera
   camState: { mode: "drive"|"free", pos, look, orbitYaw, orbitPitch,
               yaw, pitch, dist, speed, kmh, freeVel },
   update(dt, look, actions, car),  // car = physics car (drive mode); free-fly otherwise
   toggleMode() → mode,             // persists localStorage["valemoor.cam"]
-  reSnap()                         // next drive frame snaps instead of springing
+  reSnap(),                        // next drive frame snaps instead of springing
+  setAspect(aspect)                // refit projection on resize/rotation
 }
 ```
-Drive mode: spring-follow behind the car (7.2 m + speed term), look target
-ahead of the car, FOV 58→70 with speed, camera clamped ≥1.6 m above terrain.
-`startMode:"cinematic"` (legacy) maps to `"drive"`.
+Drive mode: spring-follow behind the car (7.2 m + speed term), look target ahead of the car, FOV 58→70 with speed. The desired and final spring position are clamped above both analytic height and the optional resident-mesh callback. Nine terrain samples between camera and car can add a bounded upward sightline correction; it is rate-limited except when snapping. The hard ground clamp can still move abruptly. Missing, non-finite or throwing callbacks fall back to analytic terrain; neither clearance nor visibility is guaranteed for unloaded terrain, props or between samples. Free mode uses the same ground clamp. `startMode:"cinematic"` (legacy) maps to `"drive"`.
 
 ## src/vehicle/fleet.js
 ```js
@@ -99,8 +101,18 @@ buildWheelGeometry(radius, lod)     // { tire, rim }
 buildCar(profile, { paintEffects=true }?) → { group, lod: THREE.LOD (3 levels), wheels: Group[4], wheelMeshes, materials }
 syncCarMesh(car, assembly)          // transform, wheel spin/steer and suspension offsets
 ```
-Mesh convention: local +Z = forward, local +X = car's LEFT. Tri caps per LOD:
+Mesh convention: local +Z = forward, local +X = car's LEFT. Tri caps per procedural LOD:
 12k / 4k / 1.2k (node-tested for all 12 cars).
+
+## src/vehicle/hero.js and headlights.js
+```js
+HERO_VEHICLES                  // eight fleet-ID → local GLB/rig mappings
+loadHeroVisual(profile, { paintEffects?, tier?, signal? }) → Promise<assembly|null>
+createHeroAssembly(root, profile, spec, { paintEffects?, tier? }) → assembly
+createHeadlights({ enabled=false }) → { group, spots, attach(assembly, profile),
+  enabled, setEnabled(value), toggle(), dispose() }
+```
+A hero assembly supplies `group`, wheel/rotor/caliper pivots, material references, `syncParts` and idempotent `dispose`. Loading fetches the selected self-contained GLB only, supports abort, and cleans resources from a stale parse. The two spotlights are unshadowed and owned independently so the same on/off state follows a garage swap. Source credits and adaptations are recorded under `assets/vehicles/` and `CREDITS.html`.
 
 ## src/vehicle/attract.js
 ```js
@@ -117,10 +129,12 @@ The deterministic relaxed line stays within the road corridor; it is a geometric
 ```js
 rpmToFreq(rpm, cylinders) → Hz    // (rpm/60)·cylinders/2 (EV: 2 synthetic)
 harmonics() → [[mult, gain]…]
+engineVoiceTargets(profile, rpm, throttle, speed, out?) → targets  // optional reused output
+ENGINE_VOICES                       // ID-specific synthesis tuning
 createEngineAudio({ enabled }) → { start() (needs gesture), setEnabled(on),
-  update(rpm, throttle, speed, slip, cylinders), dispose(), running }
+  update(rpm, throttle, speed, slip, profile), dispose(), running }
 ```
-All procedural: detuned oscillators + lowpass, filtered noise for skid/wind.
+All procedural: detuned oscillators + lowpass, speed-dependent EV tones and filtered noise for skid/wind. The legacy numeric cylinder argument remains accepted by `engineVoiceTargets`.
 
 ## src/core/selftest-vehicle.js
 ```js
@@ -146,8 +160,9 @@ Save key `valemoor.save`, version 1. Unknown ids and bad numbers are dropped.
 
 ## src/game/driver.js
 ```js
-createDriver({ scene, roads, heightAt, economy, autoOn?, profileId?, paintEffects?, onAssembly? }) → {
+createDriver({ scene, roads, heightAt, economy, autoOn?, profileId?, paintEffects?, visualTier?, onAssembly?, loadVisual? }) → {
   car, profile, assembly, spawn:{x,z,h}, attract,
+  visualStatus: 'procedural'|'loading'|'ready'|'fallback', visualReady: Promise,
   autopilot: boolean,                 // true while the autopilot is driving
   autopilotEnabled: boolean,          // user toggle
   setAutopilot(on), setProfile(id) → profile,   // garage swap: keeps place, zero speed
@@ -155,22 +170,19 @@ createDriver({ scene, roads, heightAt, economy, autoOn?, profileId?, paintEffect
   step(dt, actions, human, camMode) → drive    // physics + mesh + economy tally
 }
 ```
-Owns the player car. Disposes geometry and materials of the previous model on swap; `onAssembly(assembly)` registers new materials/reflection after each build.
+Owns the player car. A procedural assembly is installed first; `loadVisual(profile, {paintEffects, tier, signal})` may replace it asynchronously. Generation tokens and aborts prevent stale installs. The previous assembly is removed and disposed; `onAssembly(assembly, profile)` registers new shadows, reflections and headlights.
 
 ## src/vehicle/traffic.js
 ```js
 LANE_OFFSET = 2.1                       // m from centreline (road half-width 4.2)
-buildLanes(centreline) → [lane0, lane1] // lane0 = loop direction, lane1 = reverse
-createTraffic({ scene, centreline, count, seed, start }) → {
-  cars[], count,
+buildLanes(centreline, heightAt?) → [lane0, lane1] // x/y/z/heading/pitch/roll arrays
+createTraffic({ scene, centreline, count, seed, start, heightAt? }) → {
+  cars[], count, wheelMeshes[],
   update(dt, playerCar, humanDriving) → { bumps, nearMisses },
   stats() → { count, finite, minGap },  dispose()
 }
 ```
-Kinematic cars on the two lanes with car-following (slows within 25 m of a
-leader). A bump shoves the player (`vLat ±2.5`, `vLong ×0.85`) and is reported;
-near-misses count only when `humanDriving`. Cars farther than 450 m from the
-player recycle to a free slot ≥220 m ahead of the player.
+Kinematic cars on two lanes with car-following (slows within 25 m of a leader). Lane positions are fractionally interpolated, with approximate road bank/grade and a single instanced rolling-wheel batch; body and wheel materials use vertex colours. A bump shoves the player (`vLat ±2.5`, `vLong ×0.85`); near-misses count only when `humanDriving`. Cars farther than 450 m recycle to a free slot in an annulus ≥220 m from the player. Count zero skips lane construction.
 
 ## src/game/events.js
 ```js
@@ -197,9 +209,9 @@ DOM is written only when a value changes.
 createMenu({ doc?, economy, driver, options }) → {
   el, isOpen, open(), close(), toggle(), escape(),   // escape(): garage → main, else toggle
 }
-// options() → { camMode, autopilot, audio, onCamera(), onAutopilot(), onAudio() }
+// options() → { camMode, autopilot, headlights, audio, onCamera(), onAutopilot(), onHeadlights(), onAudio() }
 ```
-Pause menu: Resume · Garage (12 cars, buy/select) · camera · autopilot · engine sound.
+Pause menu: Resume · Garage (12 cars, buy/select) · camera · autopilot · headlights · engine sound.
 The simulation is paused while open.
 
 ## src/ui/touch.js
@@ -275,14 +287,14 @@ buildNoiseField(size=256, seed=1) → Float32Array
 createSurfaceMaps({ size=256, seed=1, anisotropy=1, kind='terrain' }) → { color, normal, roughness, height, dispose() }
 applyParallax(material, heightMap, { scale=0.035 }?) → uniforms|null
 applyCarFlake(material, strength=0.65) → uniforms
-createGraphics({ renderer, scene, camera, tier, bits, seed }) → {
-  terrainMaps, asphaltMaps, splatMaps, particles, smoke, carReflection, reflection, lakeReflection,
+createGraphics({ renderer, scene, camera, tier, bits, seed, assetRoad? }) → {
+  terrainMaps, asphaltMaps, asphaltScan, splatMaps, particles, smoke, carReflection, reflection, lakeReflection,
   attachRoad(road), attachWater(water), attachVehicle(assembly), update(dt,car), renderReflection(car), dispose()
 }
 createPlanarCapture({ renderer, scene, camera, receiver, tier, scale=1 }) → { target, matrix, reflectedCamera, render(point), resize(), captures, dispose() }
 createRoadReflection({ renderer, scene, camera, road, tier }) → { render(car), resize(), target, uniforms, captures, dispose() }
 createLakeReflection({ renderer, scene, camera, water, tier }) → { render(), resize(), target, uniforms, captures, dispose() }|null
-createCarReflection({ renderer, scene, tier }) → { target, attach(assembly), render(car,now?), cycles, face, dispose() }
+createCarReflection({ renderer, scene, tier }) → { target, attach(assembly), render(car,now?), requestCapture(), cycles, face, dispose() }
 createFlowMap({ size=64, seed=1 }) → DataTexture
 sampleFlowMap(map, u, v, out?) → { x, z }
 createParticles({ scene, tier, seed }) → { points, update(dt,car), resize(height,dpr), capacity, active, flow:{map,strength,clock}, dispose() }
@@ -297,7 +309,18 @@ createScreenController({ ShaderPass, camera, sunDir, sunColor, bits, shadows?, t
 screenCompiles(gl, { volume=false, shadowCompare=false }?) → boolean
 injectPcss(fragmentShader) → patchedShader
 ```
-Surface maps use `CanvasTexture` when a 2-D canvas is available, otherwise `DataTexture`. Generated rock vertices and their shadow depth use the height map; POM changes asphalt UV shading only. Fractal leaf cards use a generated alpha mask and share wind/alpha with shadow depth. `sampleFlowMap` bilinearly reads the encoded periodic RG field on the CPU for particle advection. The lake uses a visibility-gated, reduced-resolution planar capture; the cube probe captures one face/frame. GTAO integrates screen-space horizons over three slices; volume lighting ray-marches world-space density and samples one to three shadow maps. These and the smoke, transmission, reflections and motion have the limitations in UNVERIFIED.md. Splat, wind, reflection and PCSS hooks compose with CSM.
+Surface maps use `CanvasTexture` when a 2-D canvas is available, otherwise `DataTexture`. Generated rock vertices and their shadow depth use the height map; POM changes asphalt UV shading only. Fractal leaf cards use a generated or image-based alpha mask shared with shadow depth. `sampleFlowMap` bilinearly reads the encoded periodic RG field on the CPU for particle advection. The lake uses a visibility-gated, reduced-resolution planar capture; the cube probe captures one face/frame. GTAO integrates screen-space horizons over three slices; volume lighting ray-marches world-space density and samples one to three shadow maps. These and the smoke, transmission, reflections and motion have the limitations in UNVERIFIED.md. Splat, wind, reflection and PCSS hooks compose with CSM.
+
+## src/render/asphalt-scan.js and src/world/leaf-atlas.js
+```js
+createScannedAsphalt({ material, tier?, anisotropy?, wet?, loader? }) → {
+  ready: Promise<'ready'|'fallback'|'disposed'>, urls, status, error, dispose()
+}
+createLeafAtlas({ material, shadowMaterial, anisotropy?, loader? }) → {
+  ready: Promise<'ready'|'fallback'|'disposed'>, url, status, error, dispose()
+}
+```
+Both retain generated maps until every required local image has loaded, restore owned material slots on disposal and ignore/release late loads. Asphalt uses three 1K or 2K images; height/roughness share red/green channels. The same leaf atlas is used for the canopy and its masked shadow.
 
 ## src/world/photoscans.js
 ```js
@@ -320,7 +343,7 @@ normalAt(x, z, out?) → Vector3
 colorAt(h, ny, x, z, out) → Color
 splatWeights(h, ny, x, z, out?) → Float32Array(4)  // grass, soil, rock, snow; sums to 1
 roadInfluenceAt(x, z) → 0..1
-setRoadField({ res, cell, inf, hgt })
+setRoadField({ res, cell, inf, hgt, nearest? })
 setWaterBodies(lakes), getWaterBodies(), isWaterAt(x, z, padding=0)
 lakeShape(angle, phase=0), lakeRadial(lake, x, z, padding=0)
 heightHash() → string; getTerrainSeed(); isReady()
@@ -336,15 +359,29 @@ A deterministic site is chosen near but clear of the loop and spur. The terrain 
 
 ## src/world/chunks.js
 ```js
-CHUNK = 200
-createChunks({ scene, material, tier, seed, initialX=0, initialZ=0 }) → {
+CHUNK = 200; LOD_SEGMENTS = [40, 20, 10]; SKIRT_DEPTH = 16
+createChunks({ scene, material, tier, seed, initialX=0, initialZ=0, roads=null }) → {
   update(x, z, budgetMs, velocity?) → stats,  // soft budget, velocity {x,z} biases order
   stats() → { loaded, generated, queue, evicted, lodRebuilt, centerX, centerZ },
   keys() → string[], count(), getGeometry(key) → BufferGeometry|null,
+  fineHeightAt(x,z), residentHeightAt(x,z), roadClearance, boundaryHeight(x,z,segments), boundaryLevels(cx,cz),
   getLevel(key) → number|null, totalGenerated(), forceCenter(), dispose()
 }
 ```
-Levels by distance: <260 m seg40 · <540 m seg20 · else seg10. Radius: high 4 · mid/low 3. Cell keys are world-space `floor(x/CHUNK)` and are bounded to the 6 km world. Geometry depends on the current seeded terrain, road and lake fields as well as the key. UVs are world-aligned; vertices carry four splat weights; edge skirts conceal different-LOD gaps. Main streams around the car in drive mode and the camera in free mode. `budgetMs` cannot interrupt a single synchronous build.
+Desired levels by distance: <260 m seg40 · <540 m seg20 · else seg10. Road clearance may refine a chunk further. Radius: high 4 · mid/low 3. Cell keys are world-space `floor(x/CHUNK)` and are bounded to the 6 km world. `fineHeightAt` reconstructs the guarded seg40 surface independent of residency and returns NaN outside the world or after disposal; it can differ from displayed mixed LODs. `residentHeightAt` interpolates the actual loaded LOD's top triangles and returns NaN for missing/out-of-world cells or after disposal; it is not a raycast against skirts, roads or props. `boundaryHeight` expects a grid vertex. UVs are world-aligned; vertices carry four splat weights; skirts conceal different-LOD gaps. Main streams around the car in drive mode and the camera in free mode. `budgetMs` cannot interrupt a single synchronous build.
+
+## src/world/road-clearance.js, road-contact.js and horizon.js
+```js
+createRoadClearance({ roads, height, chunkSize, segments, fineLowerLimit }) → {
+  stats, lowering(x,z,segments), level(cx,cz,desired), affects(cx,cz,segments), dispose()
+}
+createRoadContact({ roads, height, ground=null }) → {
+  heightAt(x,z), driveHeightAt(x,z), offsetAt(x,z), stats, disposed, dispose()
+}
+buildHorizonGeometry({ roads?, lakes?, height?, color?, normal?, splat?, edgeHeight?, edgeLevels? }) → BufferGeometry
+createHorizon({ scene, chunks, terrainMaterial, splatMaps?, roads, lakes? }) → { mesh, mask, uniforms, sync(), dispose() }
+```
+Clearance clips road, kerb and shoulder triangles against terrain-grid triangles and lowers grid vertices; `lowering` rounds to the nearest grid vertex and is not an arbitrary-point height query. Construction throws on invalid inputs or an excessive fine correction, allowing the caller to retain uncorrected terrain. Contact adds a smoothly weighted, bounded bank offset to `height`; `driveHeightAt` blends toward optional fine terrain outside the road and falls back on missing/non-finite ground or disposal. Horizon geometry is visual only, uses a per-chunk mask to avoid drawing over resident terrain, and fails closed if its safety envelope cannot be met. Skirts/mixed LOD and junction ambiguity remain limitations.
 
 ## src/world/roads.js
 ```js
@@ -354,24 +391,26 @@ buildRoads(seed) → {
   sampleLoop(t), sampleSpur(t) → { position, tangent, curvature, bank }
 }
 ```
-Side effect: rasterises the terrain road field. Samplers interpolate elevated frames; the loop wraps, the spur clamps. Curvature-derived banking is continuous at the loop seam and the spur's elevation is blended to its loop junction.
+Side effect: builds the terrain road field, including indexed nearest-road height blending. Samplers interpolate elevated, banked frames; the loop wraps, the spur clamps. Marking strips follow their own banked ribbon; overlapping ribbons can still occlude paint. Curvature-derived banking is continuous at the loop seam and the spur's elevation is blended to its loop junction.
 
 ## src/world/poisson.js and props.js
 ```js
 createPoissonGrid(minDistance) → { minDistance, size, tryAdd(x,z) → boolean }
 buildFractalTree({ depth=3, seed=1 }) → { wood, foliage, depth, segments, tips }
 createLeafTexture({ size=128, seed=1 }) → DataTexture
-createProps({ scene, tier, roads=null, scattering=false, sunDir=null, displacementMap=null, seed=0xa11ce }) → {
+createProps({ scene, tier, roads=null, scattering=false, sunDir=null, displacementMap=null,
+  imageLeaves=false, anisotropy=1, seed=0xa11ce }) → {
   counts:{trees,rocks,roadside,broad,conifer,shrub,rock}, meshes:[],
-  spacing:{trees,shrubs,rocks}, wind, leafTexture, fractal:{depth,segments,tips}, update(dt), dispose()
+  spacing:{trees,shrubs,rocks}, wind, leafTexture, leafAtlas, fractal:{depth,segments,tips}, update(dt), dispose()
 }
 ```
-Random dart candidates follow altitude, slope and forest/roadside masks; a spatial hash rejects points closer than each group's Poisson radius. Broadleaf and conifers share one tree grid; shrubs and rocks have separate grids. Road verges and lakes remain clear. Broadleaf wood recursively branches; crossed procedural cutout cards and their custom depth material share alpha and wind uniforms. Generated rocks accept an optional vertex-displacement map. Caps per tier: broad 300/450/600, conifer 250/380/520, shrub 500/800/1100, rock 140/260 (low/mid/high).
+Random dart candidates follow altitude, slope and forest/roadside masks; a spatial hash rejects points closer than each group's Poisson radius. Broadleaf and conifers share one tree grid; shrubs and rocks have separate grids. Road verges and lakes remain clear. Broadleaf wood recursively branches; crossed cards use a generated fallback or optional image atlas shared with their wind/alpha shadow. High-tier image foliage uses depth 4; other cases use depth 3. Generated rocks accept an optional vertex-displacement map. Caps per tier: broad 300/450/600, conifer 250/380/520, shrub 500/800/1100, rock 140/260 (low/mid/high).
 
 ## src/main.js (entry)
 Boots the scene, exposes `window.__game`:
 ```js
-{ BUILD, tier, scene, camera, renderer, loop, chunks, roads, props, lakes, water, terrainMat, shadows, photoscans, sky, input,
+{ BUILD, tier, scene, camera, renderer, loop, chunks, horizon, roads, roadContact, roadContactStatus,
+  props, lakes, water, terrainMat, shadows, photoscans, sky, input, headlights,
   diag, camState, sound, economy, traffic, hud, menu, touch,
   driver, car, assembly, profile, attract, spawn,      // getters follow the live driver
   fxBits, graphics, post,                              // post = composer or null until attached
@@ -380,8 +419,7 @@ Boots the scene, exposes `window.__game`:
 Fixed step 1/60 s; the car integrates at 240 Hz inside each step. The attract
 autopilot drives until the first human input and resumes after 4 s idle. While
 the menu is open the simulation, traffic and engine sound are paused.
-Persists camera mode at `localStorage["valemoor.cam"]`. If `window.__SELFTEST__`
-is set (selftest.html), runs the suite and writes JSON into `#out`.
+Persists camera mode at `localStorage["valemoor.cam"]` and headlight state at `valemoor.lights`; the version-1 economy save remains `valemoor.save`. If `window.__SELFTEST__` is set (selftest.html), runs the suite and writes JSON into `#out`.
 
 ## M7 — rotation, portrait/landscape, colour grade
 

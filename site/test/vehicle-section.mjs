@@ -176,5 +176,24 @@ const IN = (o) => ({ throttle: 0, brake: 0, steer: 0, handbrake: 0, nitro: 0, ..
   ok(minClear >= 1.5, `camera: min clearance ${minClear.toFixed(2)} m (≥ 1.5)`);
   ok(behind / n > 0.97, `camera: behind car ${((behind / n) * 100).toFixed(0)}% of frames`);
 }
+{
+  const makeCamera = () => new THREE.PerspectiveCamera(62, 1.6, 0.3, 5200);
+  const car = phys.createCar(fleetMod.DEFAULT_CAR, 0, 0, 0);
+  car.y = 1000;
+  const ridge = (x) => x > -6 && x < -2 ? 1002.5 : 1000;
+  const rig = camMod.createCameraRig({ camera: makeCamera(), sampleTerrain: ridge });
+  for (let i = 0; i < 120; i++) rig.update(1 / 60, { dx: 0, dy: 0 }, IN({}), car);
+  const pos = rig.camState.pos, t = .7;
+  const lineY = pos.y * (1 - t) + (car.y + .8) * t;
+  ok(lineY >= ridge(pos.x * (1 - t)) + .14 && pos.y <= car.y + 2.7 + 8.0001,
+    "camera: bounded sampled-terrain lift clears a synthetic ridge");
+  const free = camMod.createCameraRig({ camera: makeCamera(), startMode: "free", sampleTerrain: () => 1010 });
+  free.update(1 / 60, { dx: 0, dy: 0 }, IN({}), car);
+  ok(free.camState.pos.y >= 1011.6, "camera: free-fly clamps to resident terrain when it is higher");
+  const fallback = camMod.createCameraRig({ camera: makeCamera(), sampleTerrain: () => { throw new Error("missing"); } });
+  fallback.update(1 / 60, { dx: 0, dy: 0 }, IN({}), car);
+  ok(Number.isFinite(fallback.camState.pos.y) && fallback.camState.pos.y >= terrain.heightAt(fallback.camState.pos.x, fallback.camState.pos.z) + 1.6,
+    "camera: failed resident-terrain callback falls back to analytic height");
+}
 
 }

@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { heightAt } from "../world/terrain.js";
 import { fitVfov } from "./screen.js";
 
-export function createCameraRig({ camera, startMode = "drive" }) {
+export function createCameraRig({ camera, startMode = "drive", sampleTerrain = null }) {
   const mode = startMode === "cinematic" ? "drive" : startMode;
   const camState = {
     mode,
@@ -30,6 +30,22 @@ export function createCameraRig({ camera, startMode = "drive" }) {
   let lastFov = -1; // -1 forces the first FOV write (and re-fit after a resize)
   let aspect = camera.aspect || 1;
 
+  // The resident triangle sampler can be unavailable while chunks stream.
+  // Never let an optional callback failure break the original analytic camera.
+  function visibleGround(x, z) {
+    if (typeof sampleTerrain === "function") {
+      try {
+        const h = sampleTerrain(x, z);
+        if (Number.isFinite(h)) return h;
+      } catch { /* use analytic fallback */ }
+    }
+    return heightAt(x, z);
+  }
+  function clearanceGround(x, z) {
+    const analytic = heightAt(x, z);
+    return typeof sampleTerrain === "function" ? Math.max(analytic, visibleGround(x, z)) : analytic;
+  }
+
   // Writes the base FOV, fitted to the current aspect (portrait widens it).
   function applyFov(base) {
     camera.fov = fitVfov(base, aspect);
@@ -52,15 +68,37 @@ export function createCameraRig({ camera, startMode = "drive" }) {
       car.z - fz * dist
     );
     // ground clearance for the camera itself
-    const ground = heightAt(_desired.x, _desired.z) + 1.6;
+    const ground = clearanceGround(_desired.x, _desired.z) + 1.6;
     if (_desired.y < ground) _desired.y = ground;
 
-    if (!snapped) {
+    const snapNow = !snapped;
+    if (snapNow) {
       camState.pos.copy(_desired);
       snapped = true;
     } else {
       const kPos = 1 - Math.exp(-5.5 * dt);
       camState.pos.lerp(_desired, kPos);
+    }
+    // The spring path can intersect a slope even when its destination is
+    // clear. Clamp against both analytic and currently resident terrain.
+    camState.pos.y = Math.max(camState.pos.y, clearanceGround(camState.pos.x, camState.pos.z) + 1.6);
+
+    // A bounded, rate-limited upward correction helps preserve sight of the
+    // car over intervening terrain. It samples rather than raycasts and does
+    // not promise visibility behind cliffs, props or unstreamed terrain.
+    if (typeof sampleTerrain === "function" && dt > 0) {
+      const targetY = car.y + 0.8;
+      let required = camState.pos.y;
+      for (let i = 1; i < 10; i++) {
+        const t = i / 10, x = camState.pos.x + (car.x - camState.pos.x) * t;
+        const z = camState.pos.z + (car.z - camState.pos.z) * t;
+        required = Math.max(required, (visibleGround(x, z) + 0.15 - targetY * t) / (1 - t));
+      }
+      const cap = Math.max(camState.pos.y, _desired.y + 8);
+      // A teleport/mode change already snaps; resolve its first view at once.
+      // Normal follow remains rate-limited to reduce abrupt camera movement.
+      const liftRate = snapNow ? Infinity : 35 * dt;
+      camState.pos.y += Math.min(Math.max(0, Math.min(required, cap) - camState.pos.y), liftRate);
     }
 
     // look target: car + forward lead, orbit pitch lifts/lowers it
@@ -90,7 +128,7 @@ export function createCameraRig({ camera, startMode = "drive" }) {
     camState.freeVel.multiplyScalar(1 - Math.min(1, dt * 2.4));
     camState.pos.x = Math.max(-2950, Math.min(2950, camState.pos.x));
     camState.pos.z = Math.max(-2950, Math.min(2950, camState.pos.z));
-    const ground = heightAt(camState.pos.x, camState.pos.z);
+    const ground = clearanceGround(camState.pos.x, camState.pos.z);
     camState.pos.y = Math.max(ground + 1.6, Math.min(600, camState.pos.y));
     camState.look.copy(camState.pos).add(_fwd);
     camState.kmh = camState.freeVel.length() * 3.6;

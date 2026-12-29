@@ -14,6 +14,8 @@ import { createShadows, createCascadedShadows } from "./render/shadows.js";
 import { createGraphics } from "./render/enhancements.js";
 import { initTerrain, heightAt, getTerrainSeed } from "./world/terrain.js";
 import { createChunks } from "./world/chunks.js";
+import { createHorizon } from "./world/horizon.js";
+import { createRoadContact } from "./world/road-contact.js";
 import { buildRoads } from "./world/roads.js";
 import { configureLakes } from "./world/lakes.js";
 import { createProps } from "./world/props.js";
@@ -22,6 +24,8 @@ import { addRoadMeshes } from "./world/roadmesh.js";
 import { parseFx, createPost, FX, NEEDS_COMPOSER } from "./render/post.js";
 import { createOrient } from "./ui/orient.js";
 import { createDriver } from "./game/driver.js";
+import { loadHeroVisual } from "./vehicle/hero.js";
+import { createHeadlights } from "./vehicle/headlights.js";
 import { createTraffic } from "./vehicle/traffic.js";
 import { createSound } from "./game/sound.js";
 import { createHud } from "./ui/hud.js";
@@ -30,7 +34,7 @@ import { createMenu } from "./ui/menu.js";
 import { createTouch } from "./ui/touch.js";
 import { runSelfTests } from "./core/selftest.js";
 
-const BUILD = "m12.0";
+const BUILD = "m13.0";
 const SEED = 20261224;
 const TRAFFIC_BY_TIER = { high: 10, mid: 7, low: 4 };
 
@@ -71,7 +75,9 @@ async function boot() {
   const { renderer } = createRenderer(document.getElementById("view"), tier, { softShadows: !!(fxBits & FX.SOFT_SHADOWS) });
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0xcbb995, 0.00135); // sun-tinted distance haze
+  const horizonEnabled = params.get("horizon") !== "0";
+  // Keep the original haze if optional distant terrain cannot be built.
+  scene.fog = new THREE.FogExp2(0xcbb995, 0.00135);
 
   const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 5200);
   camera.position.set(0, 60, 260);
@@ -89,7 +95,8 @@ async function boot() {
     ? createCascadedShadows({ scene, camera, sunLight: sun, sunDir: sky.sunDir, tier,
       soft: true, CSM })
     : createShadows(sun, sky.sunDir, tier, { soft: false });
-  const graphics = createGraphics({ renderer, scene, camera, tier, bits: fxBits, seed: SEED });
+  const graphics = createGraphics({ renderer, scene, camera, tier, bits: fxBits, seed: SEED,
+    assetRoad: params.get("asphalt") !== "0" });
 
   stage("Building terrain…", 40);
   initTerrain(SEED);
@@ -103,7 +110,9 @@ async function boot() {
 
   stage("Growing forests…", 68);
   const props = createProps({ scene, tier, roads, seed: SEED ^ 0xa11ce, scattering: !!(fxBits & FX.SSS),
-    sunDir: sky.sunDir, displacementMap: graphics.terrainMaps?.height || null });
+    sunDir: sky.sunDir, displacementMap: graphics.terrainMaps?.height || null,
+    imageLeaves: !!(fxBits & FX.MATERIALS) && params.get("foliage") !== "0",
+    anisotropy: renderer.capabilities.getMaxAnisotropy() });
 
   stage("Streaming world…", 80);
   const terrainMat = new THREE.MeshStandardMaterial({
@@ -112,27 +121,64 @@ async function boot() {
     normalMap: graphics.terrainMaps?.normal || null,
     roughnessMap: graphics.terrainMaps?.roughness || null,
   });
-  terrainMat.normalScale.set(0.65, 0.65);
+  // The broad procedural ground normal otherwise reads like rippling water.
+  terrainMat.normalScale.set(0.22, 0.22);
   if (graphics.splatMaps) applySplatMapping(terrainMat, graphics.splatMaps);
   const initial = roads.curve.getPointAt(0.08);
-  const chunks = createChunks({ scene, material: terrainMat, tier, seed: SEED, initialX: initial.x, initialZ: initial.z });
+  const chunks = createChunks({ scene, material: terrainMat, tier, seed: SEED,
+    initialX: initial.x, initialZ: initial.z, roads: params.get("roadclearance") === "0" ? null : roads });
+  let horizon = null;
+  if (horizonEnabled) {
+    try {
+      horizon = createHorizon({ scene, chunks, terrainMaterial: terrainMat, splatMaps: graphics.splatMaps, roads, lakes });
+      scene.fog.density = 0.00065;
+      // Water's custom shader keeps its own copy of the scene haze density.
+      for (const mesh of water.meshes) {
+        if (mesh.material.uniforms?.uFogDensity) mesh.material.uniforms.uFogDensity.value = scene.fog.density;
+      }
+    } catch (error) {
+      console.warn("Distant terrain unavailable; using streamed terrain and original haze.", error);
+    }
+  }
 
   const roadMeshes = addRoadMeshes(scene, roads, { wet: !!(fxBits & FX.WET), maps: graphics.asphaltMaps });
   graphics.attachRoad(roadMeshes.road);
 
   // ---- economy, player car, traffic (M4–M5) -------------------------------
   stage("Assembling vehicle…", 86);
+  let roadContact = null, roadContactStatus = "disabled";
+  if (params.get("roadcontact") !== "0") {
+    try {
+      roadContact = createRoadContact({ roads, height: heightAt,
+        ground: chunks.roadClearance.status === "ready" && params.get("groundcontact") !== "0"
+          ? chunks.fineHeightAt : null });
+      roadContactStatus = "ready";
+    } catch (error) {
+      roadContactStatus = "fallback";
+      console.warn("Banked road contact unavailable; using analytic terrain height.", error);
+    }
+  }
+  const contactHeight = roadContact?.heightAt || heightAt;
+  const driverHeight = roadContact?.driveHeightAt || heightAt;
   const economy = createEconomy();
+  let savedHeadlights = false;
+  try { savedHeadlights = localStorage.getItem("valemoor.lights") === "on"; } catch { /* storage is optional */ }
+  const headlights = createHeadlights({ enabled: !window.__SELFTEST__ && savedHeadlights });
   const driver = createDriver({
-    scene, roads, heightAt, economy,
+    scene, roads, heightAt: driverHeight, economy,
     autoOn: params.get("auto") !== "0" && !window.__SELFTEST__,
     profileId: economy.selected,
     paintEffects: !!(fxBits & FX.MATERIALS),
-    onAssembly(assembly) { shadows.register(assembly.group); graphics.attachVehicle(assembly); },
+    visualTier: tier,
+    loadVisual: params.get("hero") === "0" ? null : loadHeroVisual,
+    onAssembly(assembly, profile) {
+      shadows.register(assembly.group); graphics.attachVehicle(assembly); headlights.attach(assembly, profile);
+    },
   });
   const trafficCount = params.get("traffic") === "0" ? 0 : TRAFFIC_BY_TIER[tier] || 4;
   const traffic = createTraffic({
     scene, centreline: roads.centreline, count: trafficCount, seed: SEED, start: driver.spawn,
+    heightAt: contactHeight,
   });
 
   // Register all lit materials, including shared instanced/terrain materials.
@@ -145,7 +191,7 @@ async function boot() {
   const startMode = window.__SELFTEST__ ? "drive" : params.get("cam") ||
     (storedMode === "free" || storedMode === "drive" || storedMode === "cinematic"
       ? storedMode : "drive");
-  const rig = createCameraRig({ camera, startMode });
+  const rig = createCameraRig({ camera, startMode, sampleTerrain: chunks.residentHeightAt });
   const camState = rig.camState;
   createOrient({ onChange: (w, h) => rig.setAspect(w / h) }); // rotation: aspect + FOV fit
 
@@ -161,6 +207,7 @@ async function boot() {
     onAction(action, down) {
       if (!down) return;
       if (action === "camera") rig.toggleMode();
+      if (action === "headlights") toggleHeadlights();
       if (action === "reset") {
         driver.reset(() => rig.reSnap());
         hud.toast("Respawned on the road", "info");
@@ -174,15 +221,24 @@ async function boot() {
     },
   });
 
+  function toggleHeadlights() {
+    const on = headlights.toggle();
+    try { localStorage.setItem("valemoor.lights", on ? "on" : "off"); } catch { /* storage is optional */ }
+    hud.toast(`Headlights ${on ? "on" : "off"}`, "info");
+    if (menu.isOpen) menu.refreshOptions();
+    return on;
+  }
   const sound = createSound({ enabled: params.get("audio") !== "0" });
   const menu = createMenu({
     economy, driver,
     options: () => ({
       camMode: camState.mode,
       autopilot: driver.autopilotEnabled,
+      headlights: headlights.enabled,
       audio: sound.on,
       onCamera: () => rig.toggleMode(),
       onAutopilot: () => driver.setAutopilot(!driver.autopilotEnabled),
+      onHeadlights: toggleHeadlights,
       onAudio: () => sound.set(!sound.on),
     }),
   });
@@ -238,11 +294,13 @@ async function boot() {
       streamVelocity.z = car.vLong * sn + car.vLat * cs;
     }
     // Soft 6 ms budget: a single synchronous chunk build may exceed it.
-    chunks.update(flying ? camState.pos.x : car.x, flying ? camState.pos.z : car.z, 6, streamVelocity);
+    const streamX = flying ? camState.pos.x : car.x, streamZ = flying ? camState.pos.z : car.z;
+    chunks.update(streamX, streamZ, 6, streamVelocity);
+    horizon?.sync();
     sky.update(dt);
     _carPos.set(car.x, car.y, car.z);
     shadows.follow(_carPos);
-    sound.engine.update(car.rpm, drive.throttle, car.speed, car.slip, driver.profile.cylinders);
+    sound.engine.update(car.rpm, drive.throttle, car.speed, car.slip, driver.profile);
 
     saveTimer += dt;
     if (saveTimer > 3) {
@@ -293,6 +351,7 @@ async function boot() {
   // warm the world around the car before the first frame
   stage("Compiling shaders…", 92);
   chunks.update(driver.car.x, driver.car.z, 1500);
+  horizon?.sync();
   rig.reSnap();
   sky.follow(camera.position);
   water.update(0, camera.position);
@@ -313,8 +372,9 @@ async function boot() {
 
   // expose hooks for the self-test and console debugging
   window.__game = {
-    BUILD, tier, scene, camera, renderer, loop, chunks, roads, props, lakes, water, terrainMat, shadows, photoscans,
-    sky, input, diag, camState, sound, economy, traffic, hud, menu, touch, fxBits, graphics,
+    BUILD, tier, scene, camera, renderer, loop, chunks, horizon, roads, roadContact, props, lakes, water, terrainMat, shadows, photoscans,
+    sky, input, diag, camState, sound, economy, traffic, hud, menu, touch, headlights, fxBits, graphics,
+    get roadContactStatus() { return roadContact?.disposed ? "disposed" : roadContactStatus; },
     get post() { return post; },
     get driver() { return driver; },
     get car() { return driver.car; },
@@ -337,13 +397,23 @@ async function boot() {
       prevPos.copy(camState.pos);
       rig.reSnap();
       chunks.update(x, z, 1500);
+      horizon?.sync();
     },
   };
 
   if (window.__SELFTEST__) {
-    // Include the lazy-loaded composer in browser diagnostics and resource counts.
+    // Include the lazy-loaded composer and selected vehicle in diagnostics.
     await postReady;
+    await driver.visualReady;
+    await graphics.asphaltScan?.ready;
+    await props.leafAtlas?.ready;
+    // The test drives fixed updates and frames explicitly. Stop the hidden
+    // canvas loop so completed reports do not keep rendering in the background.
+    loop.stop();
     const report = await runSelfTests(window.__game);
+    // The synchronous garage test changes back to the original profile; let
+    // its asynchronous detailed asset settle before publishing the result.
+    await driver.visualReady;
     const out = document.getElementById("out");
     if (out) out.textContent = JSON.stringify(report, null, 2);
     document.title = (report.pass ? "PASS" : "FAIL") + " — selftest";

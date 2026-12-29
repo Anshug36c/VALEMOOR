@@ -2,3 +2,7 @@ node_modules/
 .gradle/
 *.iml
 local.properties
+
+# Python browser-test bytecode
+__pycache__/
+*.pyc

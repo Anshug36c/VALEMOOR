@@ -141,11 +141,16 @@ function strip(framesArr, cross, skip, closed) {
     const base = pos.length / 3;
     for (const i of r) {
       const f = framesArr[i];
-      // Banking raises only the outside of the turn; LIFT keeps all of the
-      // ribbon above the blended terrain height.
-      const bank = f.bank;
+      // The carriageway has just two vertices across each frame. Its surface
+      // therefore interpolates linearly between the banked edges; applying
+      // max(0, bank * s) separately to a centre marking puts that marking below
+      // the interpolated road. Use the same edge-to-edge plane for every
+      // strip, with a small extrapolation for the kerbs and shoulders.
+      const leftRise = Math.max(0, -f.bank * HALF_W);
+      const rightRise = Math.max(0, f.bank * HALF_W);
       for (const c of cross) {
-        const rise = LIFT + c.dy + Math.max(0, bank * c.s);
+        const bankRise = leftRise + (rightRise - leftRise) * ((c.s + HALF_W) / (2 * HALF_W));
+        const rise = LIFT + c.dy + bankRise;
         _v.copy(f.p).addScaledVector(f.right, c.s).addScaledVector(f.up, rise);
         pos.push(_v.x, _v.y, _v.z);
       }
@@ -170,7 +175,105 @@ function strip(framesArr, cross, skip, closed) {
   return geo;
 }
 
-function rasterizeField(allPts) {
+// Place a narrow painted strip directly on the road's triangles. The two
+// triangles in each road quad meet along A-right to B-left; simply building a
+// second, narrower quad chooses a different diagonal and can put paint below
+// a twisting road, even when all four corners have the right height. On
+// non-planar frames, split at the same diagonal and interpolate on the road.
+// Nearly planar frames retain two triangles to limit the extra render cost.
+function stripMarking(framesArr, cross, skip, closed) {
+  // Ascending cross-road coordinates give all markings upward winding,
+  // including the right edge whose historical inputs were reversed.
+  const u0 = (Math.min(cross[0].s, cross[1].s) + HALF_W) / (2 * HALF_W);
+  const u1 = (Math.max(cross[0].s, cross[1].s) + HALF_W) / (2 * HALF_W);
+  const lift = cross[0].dy;
+  const pos = [], idx = [];
+  const al = new THREE.Vector3(), ar = new THREE.Vector3();
+  const bl = new THREE.Vector3(), br = new THREE.Vector3();
+  const a0 = new THREE.Vector3(), a1 = new THREE.Vector3();
+  const d0 = new THREE.Vector3(), d1 = new THREE.Vector3();
+  const b0 = new THREE.Vector3(), b1 = new THREE.Vector3();
+  function roadEdge(frame, s, out) {
+    return out.copy(frame.p).addScaledVector(frame.right, s)
+      .addScaledVector(frame.up, LIFT + Math.max(0, frame.bank * s));
+  }
+  // Dashed runs do not wrap the loop seam, matching strip()'s skip behavior.
+  const rows = closed && !skip ? framesArr.length : framesArr.length - 1;
+  for (let i = 0; i < rows; i++) {
+    const j = (i + 1) % framesArr.length;
+    if (skip && (skip(i) || skip(j))) continue;
+    roadEdge(framesArr[i], -HALF_W, al); roadEdge(framesArr[i], HALF_W, ar);
+    roadEdge(framesArr[j], -HALF_W, bl); roadEdge(framesArr[j], HALF_W, br);
+    a0.copy(al).lerp(ar, u0); a1.copy(al).lerp(ar, u1);
+    b0.copy(bl).lerp(br, u0); b1.copy(bl).lerp(br, u1);
+    const base = pos.length / 3;
+    // The fourth road vertex's distance from the first triangle's height
+    // plane bounds the difference between a simple strip and the road. The
+    // 8 mm tolerance is small compared with the 20 mm marking lift.
+    const ux = ar.x - al.x, uz = ar.z - al.z, vx = bl.x - al.x, vz = bl.z - al.z;
+    const det = ux * vz - uz * vx, px = br.x - al.x, pz = br.z - al.z;
+    const u = (px * vz - pz * vx) / det, v = (ux * pz - uz * px) / det;
+    const planeY = al.y + u * (ar.y - al.y) + v * (bl.y - al.y);
+    if (Number.isFinite(planeY) && Math.abs(br.y - planeY) < 0.008) {
+      for (const point of [a0, a1, b0, b1]) pos.push(point.x, point.y + lift, point.z);
+      idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    } else {
+      d0.copy(ar).lerp(bl, 1 - u0); d1.copy(ar).lerp(bl, 1 - u1);
+      for (const point of [a0, a1, d0, d1, b0, b1]) pos.push(point.x, point.y + lift, point.z);
+      idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2,
+        base + 2, base + 3, base + 4, base + 3, base + 5, base + 4);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Sample the nearest *polyline* segment in XZ near the road. Interpolating
+// the old 8 m height raster could bury the ribbon on a steep, winding spur.
+// Each expanded segment is inserted in every grid cell it can influence, so
+// heightAt needs only one lookup even far from the road. The raster remains
+// available as a cheap vegetation-exclusion estimate.
+function buildRoadSampler(loopPts, spurPts) {
+  const CELL = 32, RADIUS = 14.5, buckets = new Map();
+  const scratch = { distance: 0, height: 0 };
+  const key = (x, z) => (x + 512) + (z + 512) * 1024;
+  const cell = (v) => Math.floor((v + WORLD_SIZE / 2) / CELL);
+  function addLine(points, closed) {
+    const last = closed ? points.length : points.length - 1;
+    for (let i = 0; i < last; i++) {
+      const a = points[i], b = points[(i + 1) % points.length];
+      const dx = b.x - a.x, dz = b.z - a.z, lengthSq = dx * dx + dz * dz;
+      if (lengthSq < 1e-10) continue;
+      const segment = { x: a.x, z: a.z, y: a.y, dx, dz, dy: b.y - a.y, inv: 1 / lengthSq };
+      const x0 = cell(Math.min(a.x, b.x) - RADIUS), x1 = cell(Math.max(a.x, b.x) + RADIUS);
+      const z0 = cell(Math.min(a.z, b.z) - RADIUS), z1 = cell(Math.max(a.z, b.z) + RADIUS);
+      for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+        const k = key(x, z), bucket = buckets.get(k);
+        if (bucket) bucket.push(segment); else buckets.set(k, [segment]);
+      }
+    }
+  }
+  addLine(loopPts, true); addLine(spurPts, false);
+  return (x, z) => {
+    const bucket = buckets.get(key(cell(x), cell(z)));
+    if (!bucket) return null;
+    let best = RADIUS * RADIUS, h = 0, found = false;
+    for (let i = 0; i < bucket.length; i++) {
+      const p = bucket[i], u = Math.max(0, Math.min(1, ((x - p.x) * p.dx + (z - p.z) * p.dz) * p.inv));
+      const ex = x - (p.x + p.dx * u), ez = z - (p.z + p.dz * u), d = ex * ex + ez * ez;
+      if (d < best) { best = d; h = p.y + p.dy * u; found = true; }
+    }
+    if (!found) return null;
+    scratch.distance = Math.sqrt(best); scratch.height = h;
+    return scratch; // reused internally; callers must consume it immediately
+  };
+}
+
+function rasterizeField(loopPts, spurPts) {
+  const allPts = [...loopPts, ...spurPts];
   const inf = new Float32Array(FIELD_RES * FIELD_RES);
   const hgt = new Float32Array(FIELD_RES * FIELD_RES);
   const plateau = 5.5; // full influence up to this offset from centreline
@@ -196,7 +299,7 @@ function rasterizeField(allPts) {
       }
     }
   }
-  setRoadField({ res: FIELD_RES, cell: FIELD_CELL, inf, hgt });
+  setRoadField({ res: FIELD_RES, cell: FIELD_CELL, inf, hgt, nearest: buildRoadSampler(loopPts, spurPts) });
 }
 
 function merge(list) {
@@ -240,9 +343,11 @@ export function buildRoads(seed) {
   const loopF = frames(loopPts, true);
   const spurF = frames(spurPts, false);
 
-  rasterizeField([...loopPts, ...spurPts]);
+  rasterizeField(loopPts, spurPts);
 
   const roadCross = [{ s: -HALF_W, dy: 0 }, { s: HALF_W, dy: 0 }];
+  // Marking vertices are projected onto the road triangles below; a small
+  // vertical lift and material polygon offset prevent z-fighting.
   const edgeL = [{ s: -HALF_W + 0.32, dy: 0.02 }, { s: -HALF_W + 0.16, dy: 0.02 }];
   const edgeR = [{ s: HALF_W - 0.16, dy: 0.02 }, { s: HALF_W - 0.32, dy: 0.02 }];
   const centreDash = [{ s: -0.09, dy: 0.02 }, { s: 0.09, dy: 0.02 }];
@@ -260,12 +365,16 @@ export function buildRoads(seed) {
     strip(loopF, cross, skip, true),
     strip(spurF, cross, skip, false),
   ]);
+  const marking = (cross, skip) => merge([
+    stripMarking(loopF, cross, skip, true),
+    stripMarking(spurF, cross, skip, false),
+  ]);
 
   const geometries = [
     mk(roadCross),   // 0 carriageway
-    mk(edgeL),       // 1 left edge line
-    mk(edgeR),       // 2 right edge line
-    mk(centreDash, dash), // 3 centre dashes
+    marking(edgeL),  // 1 left edge line
+    marking(edgeR),  // 2 right edge line
+    marking(centreDash, dash), // 3 centre dashes
     mk(kerbR),       // 4 right kerb
     mk(kerbL),       // 5 left kerb
     merge([mk(shoulderR), mk(shoulderL)]), // 6 gravel shoulders (both sides)

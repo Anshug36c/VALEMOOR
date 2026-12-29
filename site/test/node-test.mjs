@@ -169,6 +169,14 @@ await (await import("./m7-section.mjs")).runM7Section({ ok });
 (await import("./procedural-section.mjs")).runProceduralSection({ ok, THREE, terrain, road, chunksMod, propsMod });
 (await import("./advanced-section.mjs")).runAdvancedSection({ ok, THREE, road });
 (await import("./realism-section.mjs")).runRealismSection({ ok, THREE, road, propsMod });
+await (await import("./hero-section.mjs")).runHeroSection({ ok, THREE, road });
+await (await import("./asphalt-section.mjs")).runAsphaltSection({ ok, THREE });
+await (await import("./foliage-section.mjs")).runFoliageSection({ ok, THREE });
+await (await import("./horizon-section.mjs")).runHorizonSection({ ok, THREE });
+(await import("./world-alignment-section.mjs")).runWorldAlignmentSection({ ok, terrain });
+(await import("./road-clearance-section.mjs")).runRoadClearanceSection({ ok, THREE, terrain });
+(await import("./road-markings-section.mjs")).runRoadMarkingsSection({ ok, terrain });
+(await import("./road-contact-section.mjs")).runRoadContactSection({ ok, THREE, terrain });
 
 console.log(`\n${fail === 0 ? "ALL PASS" : "FAILURES"}: ${pass} passed, ${fail} failed\n`);
 process.exit(fail === 0 ? 0 : 1);

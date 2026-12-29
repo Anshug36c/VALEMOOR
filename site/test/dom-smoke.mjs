@@ -42,6 +42,9 @@ function ptr(el, type, id = 1) {
 const canvas = document.getElementById("view");
 const events = [];
 const input = createInput({ canvas, onAction: (a, d) => events.push([a, d]) });
+key("keydown", "KeyL"); key("keyup", "KeyL");
+ok(JSON.stringify(events) === '[["headlights",true],["headlights",false]]', "keyboard L → headlight edge action");
+events.length = 0;
 key("keydown", "KeyW"); input.update();
 ok(input.actions.throttle === 1, "keyboard W → throttle");
 key("keyup", "KeyW"); input.update();
@@ -115,11 +118,11 @@ ok(eco.adjust(-1e9) === 0, "charge floors at zero");
 // ---------- menu + garage ----------
 const selectCalls = [];
 const driver = { setProfile: (id) => { selectCalls.push(id); return { id }; } };
-let camToggles = 0, apToggles = 0, audioToggles = 0;
+let camToggles = 0, apToggles = 0, audioToggles = 0, lightToggles = 0;
 const menu = createMenu({
   economy: eco, driver,
-  options: () => ({ camMode: "drive", autopilot: true, audio: true,
-    onCamera: () => camToggles++, onAutopilot: () => apToggles++, onAudio: () => audioToggles++ }),
+  options: () => ({ camMode: "drive", autopilot: true, audio: true, headlights: lightToggles % 2 === 1,
+    onCamera: () => camToggles++, onAutopilot: () => apToggles++, onAudio: () => audioToggles++, onHeadlights: () => lightToggles++ }),
 });
 ok(!menu.isOpen, "menu starts closed");
 menu.escape();
@@ -137,7 +140,9 @@ menu.open();
 document.querySelector('[data-act="camera"]').click();
 document.querySelector('[data-act="autopilot"]').click();
 document.querySelector('[data-act="audio"]').click();
-ok(camToggles === 1 && apToggles === 1 && audioToggles === 1, "menu toggles call handlers once each");
+document.querySelector('[data-act="headlights"]').click();
+ok(camToggles === 1 && apToggles === 1 && audioToggles === 1 && lightToggles === 1, "menu toggles call handlers once each");
+ok(/on/.test(document.querySelector('[data-act="headlights"]').textContent), "headlight menu label tracks the option");
 ok(/chase|free/.test(document.querySelector('[data-act="camera"]').textContent), "camera label updates");
 menu.escape();
 
@@ -159,6 +164,9 @@ ok(input.actions.throttle === 1 && gas.classList.contains("on"), "GAS pointerdow
 ptr(gas, "pointerup", 3);
 input.update();
 ok(input.actions.throttle === 0, "GAS pointerup → throttle 0");
+events.length = 0;
+ptr(document.querySelector('.tbtn[data-id="headlights"]'), "pointerdown", 2);
+ok(JSON.stringify(events) === '[["headlights",true],["headlights",false]]', "LIGHT tap → headlight press+release");
 events.length = 0;
 ptr(document.querySelector('.tbtn[data-id="menu"]'), "pointerdown", 4);
 ok(JSON.stringify(events) === '[["pause",true],["pause",false]]', "MENU tap → pause press+release");

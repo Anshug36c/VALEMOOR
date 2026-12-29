@@ -33,6 +33,12 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    def copyfile(self, source, outputfile):
+        try:
+            super().copyfile(source, outputfile)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
 
 def check(condition, label):
     if not condition:
@@ -61,7 +67,9 @@ def create_page(browser, base, tier, mask, *, no_float=False, missing_scan=False
 
     page.on("console", console)
     page.on("pageerror", lambda error: errors.append(f"page: {error}"))
-    page.goto(f"{base}/?q={tier}&fx={mask}&audio=0&auto=0&traffic=0", wait_until="domcontentloaded")
+    # Isolate the established effect-mask tests from asynchronous hero swaps;
+    # hero-browser.py exercises detailed GLBs and their integration separately.
+    page.goto(f"{base}/?q={tier}&fx={mask}&audio=0&auto=0&traffic=0&hero=0&asphalt=0&foliage=0&horizon=0", wait_until="domcontentloaded")
     page.wait_for_function("window.__game && document.querySelector('#loading').classList.contains('hidden')", timeout=180000)
     if mask & NEEDS_POST:
         page.wait_for_function("window.__game?.post", timeout=180000)
@@ -462,13 +470,21 @@ def main():
                             test_single_shadow_volume(page)
                         check(not errors, f"mask {mask}: no console/page errors: {errors[:2]}")
                         context.close()
-                page = browser.new_page(viewport={"width": 320, "height": 180})
+                # Release accumulated WebGL contexts before the heavier asset
+                # selftests, especially when running SwiftShader in small CI VMs.
+                browser.close()
+                browser = p.chromium.launch(headless=True, args=chromium_args)
                 for tier in ["low", "mid", "high"]:
-                    page.goto(f"{base}/selftest.html?q={tier}&fx=4095&audio=0", wait_until="domcontentloaded")
-                    page.wait_for_function("window.__SELFTEST_RESULT__", timeout=180000)
-                    result = page.evaluate("window.__SELFTEST_RESULT__")
-                    check(result["pass"], f"{tier} browser selftest: " + json.dumps([r for r in result["results"] if not r["pass"]]))
-                page.close()
+                    context = browser.new_context(viewport={"width": 320, "height": 180})
+                    try:
+                        page = context.new_page()
+                        page.goto(f"{base}/selftest.html?q={tier}&fx=4095&audio=0",
+                                  wait_until="domcontentloaded", timeout=90000)
+                        page.wait_for_function("window.__SELFTEST_RESULT__", timeout=240000)
+                        result = page.evaluate("window.__SELFTEST_RESULT__")
+                        check(result["pass"], f"{tier} browser selftest: " + json.dumps([r for r in result["results"] if not r["pass"]]))
+                    finally:
+                        context.close()
             finally:
                 browser.close()
     finally:

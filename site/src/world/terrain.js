@@ -8,7 +8,7 @@ const CELL = WORLD_SIZE / (COARSE - 1);
 
 let seed = 1;
 let coarse = null; // Float32Array COARSE² after erosion
-let field = null; // { res, cell, inf, hgt } road influence, set by roads.js
+let field = null; // { res, cell, inf, hgt, nearest? } road data, set by roads.js
 let waterBodies = []; // elliptical basins, configured after the roads
 
 // ---- deterministic noise -------------------------------------------------
@@ -212,8 +212,17 @@ export function lakeRadial(lake, x, z, padding = 0) {
 /** Final world height: coarse + detail, blended to the road where present. */
 export function heightAt(x, z) {
   let h = baseHeight(x, z);
-  const road = field ? roadBlend(x, z) : 0;
-  if (road > 0) h += (roadHeight(x, z) - h) * road;
+  const nearest = field?.nearest?.(x, z) || null;
+  // Blend to the actual road samples instead of interpolating the coarse
+  // height raster. Keep the raster path for older/custom road fields.
+  let road = 0;
+  if (nearest) {
+    road = 1 - smoothstep(5.5, 14.5, nearest.distance);
+    h += (nearest.height - h) * road;
+  } else if (field && !field.nearest) {
+    road = roadBlend(x, z);
+    if (road > 0) h += (roadHeight(x, z) - h) * road;
+  }
   // A smooth, cut-only basin preserves the original terrain and never carves
   // through a road. The water surface itself is a separate visual mesh.
   if (road < 1) for (const lake of waterBodies) {

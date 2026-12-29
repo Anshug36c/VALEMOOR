@@ -2,20 +2,34 @@
 // Every test is deterministic; anything not yet implemented reports PENDING
 // rather than silently passing. Output: JSON verdict for selftest.html.
 import { buildHeightfield, heightHash, isReady } from "../world/terrain.js";
+import { SKIRT_DEPTH } from "../world/chunks.js";
 import { vehicleChecks } from "./selftest-vehicle.js";
 import { m5Checks } from "./selftest-m5.js";
 import { FX, NEEDS_COMPOSER } from "../render/fx.js";
 import { BasicShadowMap, PCFShadowMap } from "three";
+import { HERO_VEHICLES } from "../vehicle/hero.js";
 
 // Quality-first budgets count the reflection, shadow and post passes too.
 // They supersede the original single-pass limits; see README and PROGRESS.
 const BUDGET = {
-  // M11 adds 2–3 shadow cascades, a time-sliced cube face, photoscan
-  // instances, and a moving-object velocity pass. These are new limits,
-  // not evidence that the older M10 budgets or any frame-rate target hold.
+  // Original procedural-car multipass guards, retained for ?hero=0.
   high: { draws: 500, tris: 3.2e6 },
   mid: { draws: 350, tris: 1.5e6 },
   low: { draws: 300, tris: 1.1e6 },
+};
+// Distant scenery adds geometry to the main, planar and time-sliced cube
+// passes. These guards supersede—not satisfy—the old procedural limits.
+const BACKGROUND_BUDGET = {
+  high: { draws: 500, tris: 3.2e6 },
+  mid: { draws: 350, tris: 1.8e6 },
+  low: { draws: 325, tris: 1.4e6 },
+};
+// Higher guards for the detailed vehicles also supersede the old limits;
+// neither set of guards implies a physical-device frame-rate target.
+const HERO_BUDGET = {
+  high: { draws: 900, tris: 5.3e6 },
+  mid: { draws: 575, tris: 2.9e6 },
+  low: { draws: 550, tris: 2.5e6 },
 };
 
 function assert(cond, msg) {
@@ -72,24 +86,60 @@ export async function runSelfTests(g) {
     return "all keys present";
   });
 
-  // t4 — per-tier render budgets
-  t("t4", "draw calls + triangles within tier budget", () => {
-    g.step(2); // ensure at least one fresh render populated renderer.info
-    const d = window.__diag();
-    const b = BUDGET[d.tier];
+  function renderBudget(tier) {
+    const hero = g.assembly.kind === "hero", background = !!g.horizon;
+    return { budget: (hero ? HERO_BUDGET : background ? BACKGROUND_BUDGET : BUDGET)[tier],
+      label: hero ? "detailed" : background ? "procedural + distant terrain" : "procedural" };
+  }
+
+  // t4 — one fresh frame and a forced time-sliced cube-reflection cycle.
+  t("t4", "sampled draw calls + triangles within tier guard", () => {
+    g.step(2);
+    const d = window.__diag(), { budget: b, label } = renderBudget(d.tier);
     assert(b, "unknown tier " + d.tier);
     assert(d.drawCalls <= b.draws, `draws ${d.drawCalls} > ${b.draws}`);
     assert(d.triangles <= b.tris, `tris ${d.triangles} > ${b.tris}`);
-    return `draws ${d.drawCalls}/${b.draws}, tris ${Math.round(d.triangles)}/${b.tris}`;
+    return `${label}: draws ${d.drawCalls}/${b.draws}, tris ${Math.round(d.triangles)}/${b.tris}`;
+  });
+  t("t4-peak", "reflection-cycle draw and triangle guard", () => {
+    const probe = g.graphics.carReflection;
+    if (!probe) return "not requested: reflections disabled";
+    // Finish any in-flight cycle, then request a new one on ordinary frames
+    // so the counters include each of the six faces and all other passes.
+    for (let i = 0; i < 6 && probe.face >= 0; i++) probe.render(g.car);
+    const cycles = probe.cycles;
+    probe.requestCapture();
+    let draws = 0, tris = 0;
+    for (let i = 0; i < 6; i++) {
+      g.step(1);
+      const d = window.__diag();
+      draws = Math.max(draws, d.drawCalls); tris = Math.max(tris, d.triangles);
+      assert(probe.face === (i === 5 ? -1 : i + 1), `reflection face did not advance at frame ${i}`);
+    }
+    assert(probe.cycles === cycles + 1, "reflection cycle did not complete");
+    const { budget: b, label } = renderBudget(g.tier);
+    assert(b, "unknown tier " + g.tier);
+    assert(draws <= b.draws, `peak draws ${draws} > ${b.draws}`);
+    assert(tris <= b.tris, `peak tris ${tris} > ${b.tris}`);
+    return `${label}: peak draws ${draws}/${b.draws}, tris ${Math.round(tris)}/${b.tris}`;
   });
 
   // t5 — resource counts
   t("t5", "material / texture / program counts", () => {
-    const d = window.__diag();
-    assert(d.materials <= 48, "materials " + d.materials);
-    assert(d.textures <= 56, "textures " + d.textures);
-    assert(d.programs <= 56, "programs " + d.programs + " > 56");
-    return `mat ${d.materials}/48, tex ${d.textures}/56, progs ${d.programs}/56`;
+    const d = window.__diag(), hero = g.assembly.kind === "hero";
+    const [m, t, p] = hero ? [54, 84, 72] : [48, 56, 56];
+    assert(d.materials <= m, `materials ${d.materials} > ${m}`);
+    assert(d.textures <= t, `textures ${d.textures} > ${t}`);
+    assert(d.programs <= p, `programs ${d.programs} > ${p}`);
+    return `${hero ? "detailed" : "procedural"}: mat ${d.materials}/${m}, tex ${d.textures}/${t}, progs ${d.programs}/${p}`;
+  });
+
+  t("hero", "selected player vehicle loaded or deliberately disabled", () => {
+    const expected = !!HERO_VEHICLES[g.profile.id];
+    const disabled = new URLSearchParams(location.search).get("hero") === "0";
+    if (expected && !disabled) assert(g.driver.visualStatus === "ready" && g.assembly.kind === "hero",
+      "detailed vehicle failed to load; fallback is active");
+    return expected && !disabled ? `${g.profile.id}: detailed vehicle ready` : "procedural vehicle selected";
   });
 
   t("graphics", "requested graphics effects are attached", () => {
@@ -148,6 +198,31 @@ export async function runSelfTests(g) {
     assert(geo?.getAttribute("splatWeights") && geo.userData.skirtDepth > 0, "chunk splat masks or LOD skirts missing");
     if (g.fxBits & FX.MATERIALS) assert(g.terrainMat.userData.splat && g.graphics.splatMaps, "splat material missing");
     return `water ${g.water.mode}, clouds ${g.sky.cloudMode} (${g.sky.cloudSteps} steps)`;
+  });
+
+  t("world-stitch", "road-aware streamed terrain and distant edges", () => {
+    const params = new URLSearchParams(location.search), disabled = params.get("roadclearance") === "0";
+    const status = g.chunks.roadClearance?.status;
+    assert(status === (disabled ? "disabled" : "ready"), `road clearance ${status || "missing"}`);
+    if (params.get("horizon") !== "0") {
+      const border = g.horizon?.mesh.geometry.userData.horizon.border;
+      assert(border && border.above < 0 && border.below > -SKIRT_DEPTH, "distant terrain edge fallback is active");
+    }
+    return `road clearance ${status}, distant terrain ${g.horizon ? "stitched" : "disabled"}`;
+  });
+
+  t("road-contact", "optional banked wheel-height sampler", () => {
+    const params = new URLSearchParams(location.search), disabled = params.get("roadcontact") === "0";
+    assert(g.roadContactStatus === (disabled ? "disabled" : "ready"), `road contact ${g.roadContactStatus}`);
+    if (!disabled) {
+      const p = g.roads.sampleLoop(.17).position, offset = g.roadContact.offsetAt(p.x, p.z);
+      assert(Number.isFinite(offset) && offset >= 0 && offset <= .500001 && g.roadContact.stats.segments > 0,
+        "invalid banked contact correction");
+      const fineExpected = g.chunks.roadClearance.status === "ready" && params.get("groundcontact") !== "0";
+      assert(g.roadContact.stats.fineGround === fineExpected && Number.isFinite(g.roadContact.driveHeightAt(p.x, p.z)),
+        "invalid fine-terrain contact fallback");
+    }
+    return `road contact ${g.roadContactStatus}`;
   });
 
   // t6 — chunk streaming stays bounded across 20 teleports
