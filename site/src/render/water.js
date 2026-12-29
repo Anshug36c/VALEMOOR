@@ -1,5 +1,5 @@
-// Animated procedural lake surface. Reflections are an analytic sky/sun
-// approximation (not a scene reflection or a fluid simulation).
+// Animated procedural lake surface, with an optional mirrored scene capture.
+// Wave distortion and shoreline fade are visual approximations, not fluid simulation.
 import * as THREE from "three";
 import { shaderCompiles } from "./glcheck.js";
 import { lakeShape } from "../world/terrain.js";
@@ -9,6 +9,8 @@ uniform float uTime;
 uniform vec2 uCenter;
 uniform vec2 uRadius;
 uniform float uLakeY;
+uniform mat4 uWaterReflectionMatrix;
+varying vec4 vWaterReflection;
 varying vec3 vWaterWorld;
 varying float vWaterRadius;
 void main() {
@@ -20,6 +22,7 @@ void main() {
     sin(world.x * -0.034 + world.y * 0.091 - uTime * 0.7) * 0.035;
   p.y += wave * shore;
   vWaterWorld = vec3(world.x, uLakeY + p.y, world.y);
+  vWaterReflection = uWaterReflectionMatrix * vec4(vWaterWorld, 1.0);
   vWaterRadius = r;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
 }`;
@@ -33,6 +36,9 @@ uniform vec3 uTop;
 uniform vec3 uHorizon;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform sampler2D uWaterReflection;
+uniform float uWaterReflectionStrength;
+varying vec4 vWaterReflection;
 varying vec3 vWaterWorld;
 varying float vWaterRadius;
 void main() {
@@ -54,6 +60,14 @@ void main() {
   vec3 body = mix(vec3(0.018, 0.105, 0.13), vec3(0.085, 0.27, 0.25), shallow);
   float ripple = 0.96 + 0.04 * sin(a * 1.5 + b);
   vec3 col = mix(body * ripple, sky, clamp(0.28 + 0.68 * fresnel, 0.0, 0.96));
+  if (uWaterReflectionStrength > 0.001 && vWaterReflection.w > 0.0) {
+    vec2 projected = vWaterReflection.xy / vWaterReflection.w;
+    float inside = step(0.0, projected.x) * step(projected.x, 1.0) *
+      step(0.0, projected.y) * step(projected.y, 1.0);
+    vec2 distorted = clamp(projected + n.xz * 0.008, 0.001, 0.999);
+    vec3 planar = texture2D(uWaterReflection, distorted).rgb;
+    col = mix(col, planar, clamp(uWaterReflectionStrength * inside * (0.30 + 0.70 * fresnel), 0.0, 0.8));
+  }
   float glint = pow(max(dot(reflect(-normalize(uSunDir), n), view), 0.0), 100.0);
   col += uSunCol * glint * 1.5;
   float foam = smoothstep(0.91, 0.985, vWaterRadius) * (0.5 + 0.5 * sin(a * 2.0 + b * 1.7));
@@ -87,6 +101,8 @@ export function createWater({ scene, renderer, lakes, sky }) {
       uCenter: { value: new THREE.Vector2(lake.x, lake.z) },
       uRadius: { value: new THREE.Vector2(lake.rx, lake.rz) },
       uLakeY: { value: lake.y }, uSunDir: { value: sky.sunDir }, uSunCol: { value: sky.sunColor },
+      uWaterReflection: { value: null }, uWaterReflectionMatrix: { value: new THREE.Matrix4() },
+      uWaterReflectionStrength: { value: 0 },
       uTop: sky.uniforms.uTop, uHorizon: sky.uniforms.uHorizon,
       uFogColor: { value: scene.fog?.color || new THREE.Color("#cbb995") },
       uFogDensity: { value: scene.fog?.density ?? 0 },

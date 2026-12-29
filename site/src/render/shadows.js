@@ -1,6 +1,7 @@
 // Shadow-map controllers: a texel-snapped single sun for fallback and
 // revision-matched cascaded maps for the high-quality path.
 import * as THREE from "three";
+import { injectPcss } from "./pcss.js";
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -20,7 +21,7 @@ export function createShadows(sunLight, sunDir, tier, { soft = false } = {}) {
   sunLight.shadow.bias = -0.0004;
   sunLight.shadow.normalBias = 0.035;
   sunLight.shadow.radius = soft ? 3.2 : 1.6;
-  sunLight.shadow.blurSamples = soft ? 12 : 8; // variance-shadow filter taps
+  sunLight.shadow.blurSamples = soft ? 12 : 8; // used only by a VSM renderer
 
   // Precompute the light's basis for texel snapping (sun direction is fixed).
   const zAxis = sunDir.clone().normalize(); // light-space +Z points at the sun
@@ -52,7 +53,7 @@ export function createShadows(sunLight, sunDir, tier, { soft = false } = {}) {
     sunLight.target.updateMatrixWorld();
   }
 
-  return { mode: "single", cascades: 1, follow, update() {}, register() {}, attach() {}, dispose() {}, extent, mapSize };
+  return { mode: "single", filter: "pcf", cascades: 1, lights: [sunLight], follow, update() {}, register() {}, attach() {}, dispose() {}, extent, mapSize };
 }
 
 /**
@@ -76,7 +77,6 @@ export function createCascadedShadows({ scene, camera, sunLight, sunDir, tier = 
     light.color.copy(sunLight.color);
     light.shadow.normalBias = 0.035;
     light.shadow.radius = soft ? 3.2 : 1.6;
-    light.shadow.blurSamples = soft ? 12 : 8;
   }
   const originalVisible = sunLight.visible, originalCast = sunLight.castShadow;
   sunLight.visible = false;
@@ -96,8 +96,9 @@ export function createCascadedShadows({ scene, camera, sunLight, sunDir, tier = 
     material.onBeforeCompile = (shader, renderer) => {
       previous.call(material, shader, renderer);
       cascadeCompile.call(material, shader, renderer);
+      if (soft) shader.fragmentShader = injectPcss(shader.fragmentShader);
     };
-    material.customProgramCacheKey = () => `${previousKey.call(material)}|valemoor-csm-${cascades}`;
+    material.customProgramCacheKey = () => `${previousKey.call(material)}|valemoor-csm-${cascades}${soft ? "-pcss" : ""}`;
     material.needsUpdate = true;
   }
   function register(root) {
@@ -109,7 +110,7 @@ export function createCascadedShadows({ scene, camera, sunLight, sunDir, tier = 
   function resize() { if (!disposed) csm.updateFrustums(); }
   if (typeof window !== "undefined") window.addEventListener("resize", resize);
   return {
-    mode: "csm", cascades, mapSize, csm, attach, register, resize,
+    mode: "csm", filter: soft ? "pcss" : "renderer-default", cascades, mapSize, csm, lights: csm.lights, attach, register, resize,
     follow() {}, // the cascades follow the camera, not the vehicle
     update() {
       const key = [camera.fov, camera.aspect, camera.near, camera.far, camera.zoom].join(",");

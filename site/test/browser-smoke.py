@@ -87,6 +87,13 @@ def inspect_page(page):
         paint: !!g.assembly.materials.paintMat.userData.flake,
         smoke: !!g.graphics.smoke, cube: !!g.graphics.carReflection,
         objectMotion: !!g.post?.objectMotion, photoscan: !!g.photoscans,
+        fractal: g.props.fractal.depth >= 3 && g.props.fractal.segments > g.props.fractal.tips,
+        alphaMask: !!g.props.meshes[1].material.map && g.props.meshes[1].material.alphaTest > 0,
+        displaced: !!g.props.meshes[5].material.displacementMap,
+        flowMap: !!g.graphics.particles?.flow?.map,
+        lakeReflection: !!g.graphics.lakeReflection, shadowFilter: g.shadows.filter,
+        volumeMaps: g.post?.screen?.pass.uniforms.uVolumeShadowCount.value || 0,
+        compareSampler: !!g.post?.screen?.pass.material.defines.VM_SHADOW_COMPARE,
       };
     }""")
 
@@ -114,8 +121,20 @@ def check_mask(state, tier, mask, *, no_float=False):
           state["photoscan"] == bool(mask & MATERIALS), prefix + ": advanced material / photoscan switches")
     check(state["smoke"] == bool(mask & PARTICLES) and state["cube"] == bool(mask & REFLECTION) and
           state["objectMotion"] == bool(mask & MOTION), prefix + ": smoke / cube / object velocity switches")
-    expected_shadow = 3 if mask & SOFT_SHADOWS and not no_float else 1
+    expected_shadow = 0 if mask & SOFT_SHADOWS else 1
     check(state["shadow"] == expected_shadow, prefix + ": shadow fallback")
+    check(state["fractal"] and state["alphaMask"], prefix + ": fractal branches and masked foliage")
+    check(state["displaced"] == bool(mask & MATERIALS) and state["flowMap"] == bool(mask & PARTICLES),
+          prefix + ": vertex displacement and flow advection switches")
+    check(state["lakeReflection"] == bool(mask & REFLECTION) and
+          state["shadowFilter"] == ("pcss" if mask & SOFT_SHADOWS else "pcf"),
+          prefix + ": lake planar reflection and shadow filter")
+    if mask & AO:
+        check(state["post"]["gtao"], prefix + ": GTAO active")
+    if mask & VOLUMETRIC:
+        check(state["post"]["shadowedVolume"] and state["volumeMaps"] > 0 and
+              state["compareSampler"] == (not bool(mask & SOFT_SHADOWS)),
+              prefix + ": volumetric shadow-map sampling mode")
 
 
 # Toggle each effect on one stationary frame and read the actual GL framebuffer.
@@ -298,6 +317,53 @@ def test_advanced_graphics(page):
     return result
 
 
+def test_realism_graphics(page):
+    page.set_viewport_size({"width": 320, "height": 180})
+    page.wait_for_function("Math.abs(window.__game.camera.aspect - 16 / 9) < 0.001", timeout=30000)
+    result = page.evaluate((SITE / "test" / "realism-webgl.js").read_text())
+    for effect in ["pcss", "displacement", "alpha", "lake", "volume", "volumeShadow", "emission", "bloom"]:
+        check(result[effect]["pixels"] > 100 and result[effect]["mean"] > 0.005,
+              f"{effect} changes rendered pixels ({result[effect]['pixels']})")
+    check(result["gtao"]["pixels"] > 100 and result["contactMid"] > 50 and
+          result["planeMid"] < result["contactMid"] / 2 and result["aoBright"] < result["aoDark"] / 10 + 10,
+          f"GTAO darkens a contact region without darkening the flat center ({result['contactMid']} vs {result['planeMid']})")
+    check(result["baseline"]["pixels"] == 0, "stationary comparison has no background frame drift")
+    check(result["rockShadow"] and result["leafShadow"], "shadow depth uses the same displacement and leaf alpha/wind")
+    check(result["lakeCaptures"] > 0 and result["volumeMapCount"] >= 2,
+          "lake reflection captures the scene and volume reads cascaded maps")
+    check(result["gl"] == 0, "M12 effects render without WebGL errors")
+    return result
+
+
+def test_single_shadow_volume(page):
+    result = page.evaluate("""async () => {
+      const T=await import('three'), g=window.__game, gl=g.renderer.getContext(), u=g.post.screen.pass.uniforms;
+      const w=gl.drawingBufferWidth, h=gl.drawingBufferHeight;
+      const read=()=>{g.post.render();const p=new Uint8Array(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,p);return p;};
+      const diff=(a,b)=>{let n=0;for(let i=0;i<a.length;i+=4)
+        if(Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])>2)n++;return n;};
+      u.uRays.value=0;u.uHeatStrength.value=0;u.uVolumeStrength.value=0;const a=read();
+      u.uVolumeStrength.value=0.65;const changed=diff(a,read());
+      const oldPos=g.camera.position.clone(), oldQuat=g.camera.quaternion.clone();
+      const cam=new T.Vector3(g.car.x,g.car.y+25,g.car.z), sun=g.sky.sunDir.clone().normalize();
+      const back=new T.Vector3(-sun.x,0,-sun.z).normalize();
+      g.camera.position.copy(cam);g.camera.lookAt(cam.clone().addScaledVector(back,100));
+      g.camera.updateMatrixWorld();g.sky.follow(cam);
+      const mat=new T.MeshStandardMaterial({color:0x444444}), box=new T.Mesh(new T.BoxGeometry(30,30,30),mat);
+      box.position.copy(cam).addScaledVector(sun,45);box.castShadow=true;g.scene.add(box);
+      g.shadows.follow(new T.Vector3(g.car.x,g.car.y,g.car.z));
+      u.uVolumeShadowStrength.value=0;const unshadowed=read();u.uVolumeShadowStrength.value=1;
+      const shadowChanged=diff(unshadowed,read());
+      g.scene.remove(box);box.geometry.dispose();mat.dispose();
+      g.camera.position.copy(oldPos);g.camera.quaternion.copy(oldQuat);g.sky.follow(oldPos);
+      return {changed, shadowChanged, count:u.uVolumeShadowCount.value,
+        compare:g.post.screen.pass.material.defines.VM_SHADOW_COMPARE, gl:gl.getError()};
+    }""")
+    check(result["changed"] > 100 and result["shadowChanged"] > 100 and result["count"] == 1 and
+          result["compare"] == 1 and result["gl"] == 0,
+          "volumetric lighting samples a single hardware-PCF shadow map")
+
+
 def test_drive_and_resize(page):
     driven = page.evaluate("""() => {
       const g = window.__game, x = g.car.x, z = g.car.z;
@@ -312,12 +378,14 @@ def test_drive_and_resize(page):
     resized = page.evaluate("""() => {
       const g = window.__game; g.step(1);
       const u = g.post.screen.pass.uniforms.uResolution.value, r = g.graphics.reflection.target;
-      const v = g.post.objectMotion.target;
-      return {aspect: g.camera.aspect, screen: [u.x, u.y], reflection: [r.width, r.height], velocity: [v.width, v.height], gl: g.renderer.getContext().getError()};
+      const v = g.post.objectMotion.target, lake = g.graphics.lakeReflection.target;
+      return {aspect: g.camera.aspect, screen: [u.x, u.y], reflection: [r.width, r.height],
+        lake: [lake.width, lake.height], velocity: [v.width, v.height], gl: g.renderer.getContext().getError()};
     }""")
     check(abs(resized["aspect"] - 1.5) < 0.001 and resized["screen"] == [360, 240], "camera and post FX resize")
-    check(resized["reflection"] == [360, 240] and resized["velocity"] == [360, 240] and resized["gl"] == 0,
-          "planar reflection and object velocity targets resize")
+    check(resized["reflection"] == [360, 240] and resized["lake"] == [144, 96] and
+          resized["velocity"] == [360, 240] and resized["gl"] == 0,
+          "road/lake planar reflections and object velocity targets resize")
 
 
 def test_garage_materials(page):
@@ -342,10 +410,11 @@ def test_missing_photoscan(browser, base):
     result = page.evaluate("""async () => {
       const g = window.__game; await g.photoscans.ready; g.step(1);
       return {status: g.photoscans.status, rocks: g.props.counts.rocks,
+        displaced: !!g.props.meshes[5].material.displacementMap,
         loadingHidden: document.querySelector('#loading').classList.contains('hidden'),
         gl: g.renderer.getContext().getError()};
     }""")
-    check(result["status"] == "fallback" and result["rocks"] > 0 and result["loadingHidden"] and result["gl"] == 0,
+    check(result["status"] == "fallback" and result["rocks"] > 0 and result["displaced"] and result["loadingHidden"] and result["gl"] == 0,
           "missing photoscan falls back to procedural rocks without breaking the game")
     unexpected = [error for error in errors if "404" not in error]
     check(not unexpected, f"missing scan: only the expected HTTP failure: {unexpected[:2]}")
@@ -377,6 +446,7 @@ def main():
                         test_drive_and_resize(page)
                         test_procedural_world(page)
                         test_advanced_graphics(page)
+                        test_realism_graphics(page)
                         test_garage_materials(page)
                     if tier == "mid" and mask == ALL_FX:
                         result = page.evaluate(PIXEL_TEST)
@@ -388,6 +458,8 @@ def main():
                     for mask in [BLOOM, POST, WET, GRADE, MATERIALS, AO, REFLECTION, SSS, PARTICLES, VOLUMETRIC, MOTION, SOFT_SHADOWS]:
                         context, page, errors = create_page(browser, base, "low", mask, size=(320, 180))
                         check_mask(inspect_page(page), "low", mask)
+                        if mask == VOLUMETRIC:
+                            test_single_shadow_volume(page)
                         check(not errors, f"mask {mask}: no console/page errors: {errors[:2]}")
                         context.close()
                 page = browser.new_page(viewport={"width": 320, "height": 180})

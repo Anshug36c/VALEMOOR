@@ -7,6 +7,7 @@ import { heightAt, normalAt, roadInfluenceAt, isWaterAt } from "./terrain.js";
 import { createPoissonGrid } from "./poisson.js";
 import { addFoliageScattering } from "../render/scattering.js";
 import { createWind } from "../render/wind.js";
+import { buildFractalTree, createLeafTexture } from "./fractal-tree.js";
 
 const VERGE = 0.2; // road influence above this keeps vegetation out (~12 m from centreline)
 const UP = new THREE.Vector3(0, 1, 0);
@@ -47,23 +48,6 @@ function makeTrunk(height = 2.4, rTop = 0.16, rBot = 0.26) {
   return g;
 }
 
-function makeCanopy(detail = 0) { // overlapping lobes give broadleaf trees a fuller silhouette
-  const lobes = [
-    [0, 3.55, 0, 1.3, 1.15], [-0.9, 3.4, 0.1, 0.98, 0.95],
-    [0.95, 3.5, 0.05, 1.05, 0.95], [-0.25, 4.25, -0.35, 1.05, 1.05],
-    [0.25, 3.55, 0.8, 0.95, 0.9],
-  ];
-  const parts = lobes.map(([x, y, z, r, stretch]) => {
-    const g = new THREE.IcosahedronGeometry(r, detail);
-    g.scale(1, stretch, 1);
-    g.translate(x, y, z);
-    return g;
-  });
-  const canopy = mergeGeos(parts);
-  parts.forEach((g) => g.dispose());
-  return canopy;
-}
-
 function makeConifer() { // three stacked cones, merged into one geometry
   const tiers = [[1.6, 2.6, 2.4], [1.2, 2.2, 3.9], [0.75, 1.7, 5.2]];
   const parts = tiers.map(([r, h, y]) => {
@@ -84,7 +68,7 @@ function makeShrub() {
 }
 
 function makeRock() {
-  const g = new THREE.DodecahedronGeometry(1, 0);
+  const g = new THREE.DodecahedronGeometry(1, 2);
   const p = g.getAttribute("position");
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
@@ -92,6 +76,8 @@ function makeRock() {
     p.setXYZ(i, x * n, y * n * 0.7, z * n);
   }
   g.computeVertexNormals();
+  g.computeBoundingSphere();
+  g.boundingSphere.radius += 0.3; // bounds include the vertex displacement
   return g;
 }
 
@@ -102,7 +88,7 @@ function instanced(geo, mat, cap, shadow) {
   return m;
 }
 
-export function createProps({ scene, tier, roads = null, scattering = false, sunDir = null, seed = 0xa11ce }) {
+export function createProps({ scene, tier, roads = null, scattering = false, sunDir = null, displacementMap = null, seed = 0xa11ce }) {
   const rng = mulberry32(seed);
   const caps = {
     broad: tier === "low" ? 300 : tier === "mid" ? 450 : 600,
@@ -111,18 +97,22 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
     rock: tier === "low" ? 140 : 260,
   };
 
-  const trunkGeo = makeTrunk();
+  const fractal = buildFractalTree({ depth: 3, seed: seed ^ 0x7ee5 });
+  const trunkGeo = fractal.wood;
+  const canopyGeo = fractal.foliage;
+  const leafTexture = createLeafTexture({ seed: seed ^ 0x1eaf });
   const coniferTrunkGeo = makeTrunk(2.0, 0.12, 0.2);
-  const canopyGeo = makeCanopy(tier === "high" ? 1 : 0);
   const coniferGeo = makeConifer();
   const shrubGeo = makeShrub();
   const rockGeo = makeRock();
 
   const barkMat = new THREE.MeshStandardMaterial({ color: "#4a3a2c", roughness: 0.95, metalness: 0 });
-  const canopyMat = new THREE.MeshStandardMaterial({ color: "#5d863f", roughness: 0.9, metalness: 0 });
+  const canopyMat = new THREE.MeshStandardMaterial({ color: "#71974d", roughness: 0.9, metalness: 0,
+    map: leafTexture, alphaTest: 0.48, side: THREE.DoubleSide, shadowSide: THREE.DoubleSide });
   const coniferMat = new THREE.MeshStandardMaterial({ color: "#3e7251", roughness: 0.92, metalness: 0 });
   const shrubMat = new THREE.MeshStandardMaterial({ color: "#668d47", roughness: 0.95, metalness: 0 });
-  const rockMat = new THREE.MeshStandardMaterial({ color: "#8d8578", roughness: 0.92, metalness: 0 });
+  const rockMat = new THREE.MeshStandardMaterial({ color: "#8d8578", roughness: 0.92, metalness: 0,
+    displacementMap, displacementScale: 0.28, displacementBias: -0.14 });
   if (scattering && sunDir) {
     addFoliageScattering(canopyMat, sunDir, 0.32);
     addFoliageScattering(coniferMat, sunDir, 0.24);
@@ -133,6 +123,8 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
   const wind = createWind();
   [canopyMat, coniferMat, shrubMat].forEach(wind.attach);
   const windDepth = wind.attach(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
+  const windLeafDepth = wind.attach(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking,
+    map: leafTexture, alphaTest: 0.48, side: THREE.DoubleSide }));
 
   const broadTrunks = instanced(trunkGeo, barkMat, caps.broad, true);
   const broadCanopies = instanced(canopyGeo, canopyMat, caps.broad, true);
@@ -140,7 +132,8 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
   const coniferCones = instanced(coniferGeo, coniferMat, caps.conifer, true);
   const shrubs = instanced(shrubGeo, shrubMat, caps.shrub, false);
   const rocks = instanced(rockGeo, rockMat, caps.rock, true);
-  broadCanopies.customDepthMaterial = coniferCones.customDepthMaterial = windDepth;
+  broadCanopies.customDepthMaterial = windLeafDepth;
+  coniferCones.customDepthMaterial = windDepth;
 
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -265,13 +258,15 @@ export function createProps({ scene, tier, roads = null, scattering = false, sun
 
   return {
     counts: { trees: n.broad + n.conifer, rocks: n.rock, roadside, ...counts },
-    meshes: all, wind,
+    meshes: all, wind, leafTexture,
+    fractal: { depth: fractal.depth, segments: fractal.segments, tips: fractal.tips },
     spacing: { trees: treeGrid.minDistance, shrubs: grids.shrub.minDistance, rocks: grids.rock.minDistance },
     update(dt) { wind.update(dt); },
     dispose() {
       for (const mesh of all) scene.remove(mesh);
       [trunkGeo, coniferTrunkGeo, canopyGeo, coniferGeo, shrubGeo, rockGeo].forEach((g) => g.dispose());
-      [barkMat, canopyMat, coniferMat, shrubMat, rockMat, windDepth].forEach((mat) => mat.dispose());
+      [barkMat, canopyMat, coniferMat, shrubMat, rockMat, windDepth, windLeafDepth].forEach((mat) => mat.dispose());
+      leafTexture.dispose();
     },
   };
 }

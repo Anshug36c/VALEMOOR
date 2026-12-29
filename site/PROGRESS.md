@@ -1,6 +1,16 @@
 # PROGRESS
 
-Current status: 2026-12-28 · build `m11.0` · branch `main`
+Current status: 2026-12-28 · build `m12.0` · branch `main`
+
+## M12 — fractal foliage and physically motivated real-time effects
+
+- Added seeded recursive broadleaf branching, instanced crossed leaf cards with a generated alpha mask shared by the wind-deformed shadow pass, and height-map vertex displacement on generated rocks. Existing procedural surface maps remain; the terrain and scanned rocks are not displaced.
+- Replaced the cascade filter with raw-depth PCSS (8 blocker / 12 PCF samples) and replaced the older obscurance approximation with three-slice horizon-integrated screen-space GTAO. The single-shadow path remains hardware PCF. GTAO is applied to final scene colour, not just indirect light.
+- Extended the planar reflection system to the lake with a visibility-gated, reduced-resolution mirrored capture. Advected tyre particles with a CPU-sampled periodic flow map. Added 6/8/10-step shadow-map-sampled volume lighting and brake-responsive emissive tail lights feeding the existing bloom.
+- Fixed the comparison-sampler precision in the single-PCF volumetric shader variant and guarded the road reflection hook against disposal underneath a CSM wrapper. Default high quality and `fx=4095` are unchanged; the M11 budgets were not increased.
+- Node: **202/202**; DOM and six stub-WebGL boot variants pass. The extended Chromium/SwiftShader suite passes all individual masks, low/mid/high self-tests, no-float and missing-scan fallbacks, MSAA depth, and controlled pixel checks for PCSS, GTAO, displacement, leaf masks/shadows, lake reflection, shadowed volume, emissive bloom and earlier effects. A flat center remained undarkened in the GTAO contact test. No physical GPU or phone was tested.
+- At 320×180 after seven frames with traffic disabled, one SwiftShader snapshot reported low **202 draws / 792,184 submitted triangles**, mid **206 / 1,126,424**, high **273 / 1,596,960**, and high **47 textures / 47 programs**. A local uncached Resource Timing run recorded **63** entries (`fx=0`) and **77** (full). These are scene-dependent multipass snapshots, not frame-rate or production-transfer benchmarks.
+- See [UNVERIFIED.md](UNVERIFIED.md) for approximation, performance and device-testing caveats.
 
 ## M11 — advanced driving graphics
 
@@ -30,7 +40,7 @@ Current status: 2026-12-28 · build `m11.0` · branch `main`
 - Added graphics/terrain regression checks and an optional real-WebGL browser suite. Node: **126/126**; jsdom DOM/boot: pass; Chromium SwiftShader: individual masks, pixel changes, HDR readback, driving, resize, 4× MSAA depth and no-float fallback pass. Browser self-test passed on low, mid and high. No physical GPU or real phone was tested.
 - The quality-first self-test counts additional reflection/shadow/post passes and now budgets high 400 draws/1.8 M triangles, mid 250/750 k, low 200/600 k; shader-program cap is 40. These supersede the older budgets below, not measured frame-rate guarantees.
 
-The M10, M9 and sections below are **historical milestone notes**; old statements about single-cascade shadows, camera-only blur, deferred SSAO, budgets or browser availability are superseded by M11. Current limitations are in [UNVERIFIED.md](UNVERIFIED.md).
+M11 and the sections below are **historical milestone notes**; old statements about VSM, single-cascade shadows, camera-only blur, deferred SSAO, budgets or browser availability are superseded by M12. Current limitations are in [UNVERIFIED.md](UNVERIFIED.md).
 
 ## Milestones
 

@@ -7,7 +7,7 @@ Flags (URL query): `?q=low|mid|high|auto` tier override (default high; auto uses
 camera mode (`drive`|`free`; legacy `cinematic` = `drive`) · `?stats=1` HUD ·
 `?auto=0` disables attract autopilot · `?audio=0` mutes engine audio ·
 `?traffic=0` no traffic · `?touch=1|0` force touch controls on/off ·
-`?fx=N` graphics bitmask (0–4095; default 4095 on all tiers). Bits: 1 bloom, 2 composer, 4 wet road, 8 grade, 16 canvas surface maps/POM/paint flakes/photoscan, 32 AO, 64 road and car reflections, 128 foliage transmission, 256 particles/volume smoke, 512 sun shafts/heat haze, 1024 camera and object motion blur, 2048 cascaded soft shadows. Bloom, grade, AO, shafts and motion imply the composer.
+`?fx=N` graphics bitmask (0–4095; default 4095 on all tiers). Bits: 1 bloom, 2 composer, 4 wet road, 8 grade, 16 surface maps/displaced procedural rocks/POM/paint flakes/photoscan, 32 GTAO, 64 road/lake/car reflections, 128 foliage transmission, 256 flow particles/volume smoke, 512 shadowed volume/sun shafts/heat haze, 1024 camera and object motion blur, 2048 cascaded PCSS. Bloom, grade, AO, shafts and motion imply the composer.
 
 ## src/core/loop.js
 ```js
@@ -231,7 +231,7 @@ runSelfTests(game) → Promise<{ build, tier, pass, results:[{id,label,pass,deta
 ```js
 detectTier(override?) → "low"|"mid"|"high"   // explicit override or ?q=, else high; ?q=auto uses heuristics
 createRenderer(canvas, tier, { softShadows=false }?) → { renderer, size:{w,h,dpr}, resize() }
-// VSM when requested and float render targets are supported; otherwise PCF
+// raw BasicShadowMap for PCSS when requested; otherwise hardware PCF
 ```
 
 ## src/render/sky.js
@@ -250,24 +250,24 @@ The visible dome combines analytic Rayleigh/Mie scattering with a raymarched 3-D
 ## src/render/post.js
 ```js
 // fx.js exports FX, ALL_FX=4095, NEEDS_COMPOSER, parseFx(search); post.js re-exports them.
-createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor, getMoving?, getCar? }) → Promise<{
+createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor, shadows?, getMoving?, getCar? }) → Promise<{
   render(beforeRender?), resize(),
-  info: { hdr, samples, bloom, grade, ao, volumetric, motion, objectMotion, heatHaze },
-  grade, screen, objectMotion, dispose()
+  info: { hdr, samples, bloom, grade, ao, gtao, volumetric, shadowedVolume, motion, objectMotion, heatHaze },
+  grade, bloom, screen, objectMotion, dispose()
 }>
 ```
-Loads postprocessing addons after the first frame. HDR/4× MSAA fall back to LDR/no MSAA as appropriate. The screen pass shares beauty depth for AO, shafts, localized heat haze and camera motion; a separate velocity/depth pass supplies rigid-object motion. `getMoving()` supplies the player assembly and traffic roots; `getCar()` supplies the heat source. Teleports invalidate history. Motion does not track vertex deformation.
+Loads postprocessing addons after the first frame. HDR/4× MSAA fall back to LDR/no MSAA as appropriate. The screen pass shares beauty depth for GTAO, shadowed volumetric integration, shafts, localized heat haze and camera motion; a separate velocity/depth pass supplies rigid-object motion. `shadows.lights` provides raw or hardware-comparison depth maps and world-to-shadow matrices. `getMoving()` supplies the player assembly and traffic roots; `getCar()` supplies the heat source. Teleports invalidate history. Motion does not track vertex deformation.
 
 ## src/render/shadows.js
 ```js
 createShadows(sunLight, sunDir, tier, { soft=false }?) → {
-  mode: 'single', cascades: 1, follow(target), update(), register(), attach(), dispose(), extent, mapSize
+  mode: 'single', filter: 'pcf', cascades: 1, lights, follow(target), update(), register(), attach(), dispose(), extent, mapSize
 }
 createCascadedShadows({ scene, camera, sunLight, sunDir, tier, soft, CSM }) → {
-  mode: 'csm', cascades, mapSize, csm, attach(material), register(root), resize(), follow(), update(), dispose()
+  mode: 'csm', filter: 'pcss'|'renderer-default', cascades, mapSize, csm, lights, attach(material), register(root), resize(), follow(), update(), dispose()
 }
 ```
-The default quality path uses the vendored three.js r188 CSM addon: three practical frustum splits on high, two on mid/low, faded transitions and texel-snapped light transforms. `attach` composes prior `onBeforeCompile` and cache-key hooks; register every new lit material, including garage swaps and loaded assets. `update` must follow the main camera and projection change before rendering. The fallback is a single player-following shadow.
+The default quality path uses the vendored three.js r188 CSM addon: three practical frustum splits on high, two on mid/low, faded transitions and texel-snapped light transforms. `attach` composes prior `onBeforeCompile` and cache-key hooks; register every new lit material, including garage swaps and loaded assets. `update` must follow the main camera and projection change before rendering. With `soft=true`, raw depth is used by an 8-tap blocker search and a 12-tap variable-radius PCF filter; the filter is injected per material rather than changing the global shadow chunk. The fallback in the game is a single player-following hardware-PCF shadow.
 
 ## src/render graphics enhancements
 ```js
@@ -276,12 +276,16 @@ createSurfaceMaps({ size=256, seed=1, anisotropy=1, kind='terrain' }) → { colo
 applyParallax(material, heightMap, { scale=0.035 }?) → uniforms|null
 applyCarFlake(material, strength=0.65) → uniforms
 createGraphics({ renderer, scene, camera, tier, bits, seed }) → {
-  terrainMaps, asphaltMaps, splatMaps, particles, smoke, carReflection, reflection,
-  attachRoad(road), attachVehicle(assembly), update(dt,car), renderReflection(car), dispose()
+  terrainMaps, asphaltMaps, splatMaps, particles, smoke, carReflection, reflection, lakeReflection,
+  attachRoad(road), attachWater(water), attachVehicle(assembly), update(dt,car), renderReflection(car), dispose()
 }
-createRoadReflection({ renderer, scene, camera, road, tier }) → { render(car), resize(), target, uniforms, dispose() }
+createPlanarCapture({ renderer, scene, camera, receiver, tier, scale=1 }) → { target, matrix, reflectedCamera, render(point), resize(), captures, dispose() }
+createRoadReflection({ renderer, scene, camera, road, tier }) → { render(car), resize(), target, uniforms, captures, dispose() }
+createLakeReflection({ renderer, scene, camera, water, tier }) → { render(), resize(), target, uniforms, captures, dispose() }|null
 createCarReflection({ renderer, scene, tier }) → { target, attach(assembly), render(car,now?), cycles, face, dispose() }
-createParticles({ scene, tier, seed }) → { points, update(dt,car), resize(height,dpr), capacity, active, dispose() }
+createFlowMap({ size=64, seed=1 }) → DataTexture
+sampleFlowMap(map, u, v, out?) → { x, z }
+createParticles({ scene, tier, seed }) → { points, update(dt,car), resize(height,dpr), capacity, active, flow:{map,strength,clock}, dispose() }
 createSmoke({ scene, tier, seed }) → { mesh, material, capacity, update(dt,car), active, dispose() }
 createObjectMotion({ renderer, camera, getMoving }) → { target, material, render(), finish(), resize(width,height,dpr), meshCount, hasHistory, dispose() }
 addFoliageScattering(material, sunDirection, strength?) → uniforms
@@ -289,9 +293,11 @@ createSplatMaps({ size=128, seed=1, anisotropy=1 }) → { grass, soil, rock, sno
 applySplatMapping(material, maps) → uniforms
 createWind({ strength=0.38, direction=[0.86,0.51] }?) → { uniforms, attach(material), update(dt) }
 createWater({ scene, renderer, lakes, sky }) → { meshes, lakes, mode, uniforms, update(dt,cameraPosition), dispose() }
-createScreenController({ ShaderPass, camera, sunDir, sunColor, bits }) → { pass, prepare(car?), finish(), resize(width,height,dpr), setObjectMotion(motion) }
+createScreenController({ ShaderPass, camera, sunDir, sunColor, bits, shadows?, tier?, shadowCompare? }) → { pass, prepare(car?), finish(), resize(width,height,dpr), setObjectMotion(motion) }
+screenCompiles(gl, { volume=false, shadowCompare=false }?) → boolean
+injectPcss(fragmentShader) → patchedShader
 ```
-Surface maps use `CanvasTexture` when a 2-D canvas is available, otherwise `DataTexture`. POM ray-marches height and changes UV shading only. The cube probe captures one face/frame before refreshing the car's environment map. Smoke is a ray-marched spherical density impostor, not fluid. Thin-leaf transmission is applied to stylized canopy surfaces, not individual leaves. Reflection, heat haze, AO, shafts and blur have the limitations documented in UNVERIFIED.md. Splat and wind hooks compose with CSM; wind's depth material shares the same deformation clock.
+Surface maps use `CanvasTexture` when a 2-D canvas is available, otherwise `DataTexture`. Generated rock vertices and their shadow depth use the height map; POM changes asphalt UV shading only. Fractal leaf cards use a generated alpha mask and share wind/alpha with shadow depth. `sampleFlowMap` bilinearly reads the encoded periodic RG field on the CPU for particle advection. The lake uses a visibility-gated, reduced-resolution planar capture; the cube probe captures one face/frame. GTAO integrates screen-space horizons over three slices; volume lighting ray-marches world-space density and samples one to three shadow maps. These and the smoke, transmission, reflections and motion have the limitations in UNVERIFIED.md. Splat, wind, reflection and PCSS hooks compose with CSM.
 
 ## src/world/photoscans.js
 ```js
@@ -353,12 +359,14 @@ Side effect: rasterises the terrain road field. Samplers interpolate elevated fr
 ## src/world/poisson.js and props.js
 ```js
 createPoissonGrid(minDistance) → { minDistance, size, tryAdd(x,z) → boolean }
-createProps({ scene, tier, roads=null, scattering=false, sunDir=null, seed=0xa11ce }) → {
+buildFractalTree({ depth=3, seed=1 }) → { wood, foliage, depth, segments, tips }
+createLeafTexture({ size=128, seed=1 }) → DataTexture
+createProps({ scene, tier, roads=null, scattering=false, sunDir=null, displacementMap=null, seed=0xa11ce }) → {
   counts:{trees,rocks,roadside,broad,conifer,shrub,rock}, meshes:[],
-  spacing:{trees,shrubs,rocks}, wind, update(dt), dispose()
+  spacing:{trees,shrubs,rocks}, wind, leafTexture, fractal:{depth,segments,tips}, update(dt), dispose()
 }
 ```
-Random dart candidates follow altitude, slope and forest/roadside masks; a spatial hash rejects points closer than each group's Poisson radius. Broadleaf and conifers share one tree grid; shrubs and rocks have separate grids. Road verges and lakes remain clear. Foliage and its custom depth material share wind uniforms. Caps per tier: broad 300/450/600, conifer 250/380/520, shrub 500/800/1100, rock 140/260 (low/mid/high).
+Random dart candidates follow altitude, slope and forest/roadside masks; a spatial hash rejects points closer than each group's Poisson radius. Broadleaf and conifers share one tree grid; shrubs and rocks have separate grids. Road verges and lakes remain clear. Broadleaf wood recursively branches; crossed procedural cutout cards and their custom depth material share alpha and wind uniforms. Generated rocks accept an optional vertex-displacement map. Caps per tier: broad 300/450/600, conifer 250/380/520, shrub 500/800/1100, rock 140/260 (low/mid/high).
 
 ## src/main.js (entry)
 Boots the scene, exposes `window.__game`:

@@ -44,6 +44,7 @@ export function resetCar(car, x, z, heading) {
   car.ax = 0; car.ay = 0; car.slip = 0;
   car.steerAngle = 0; car.wheelSpin = 0;
   car.wheelOffsets.fill(0);
+  Object.assign(car.lastInput, { throttle: 0, brake: 0, steer: 0, handbrake: 0, nitro: 0 });
 }
 
 function clamp(v, lo, hi) {

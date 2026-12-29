@@ -45,10 +45,9 @@ export function createRenderer(canvas, tier, { softShadows = false } = {}) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
-  // VSM uses a filtered half-float moments map. Fall back to PCF when the
-  // browser cannot render to float targets instead of risking a black frame.
-  const floatTargets = !!renderer.getContext().getExtension("EXT_color_buffer_float");
-  renderer.shadowMap.type = softShadows && floatTargets ? THREE.VSMShadowMap : THREE.PCFShadowMap;
+  // PCSS needs raw depth for its blocker search. The Basic map provides a
+  // regular depth sampler; without the soft-shadow bit, retain hardware PCF.
+  renderer.shadowMap.type = softShadows ? THREE.BasicShadowMap : THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = true;
   renderer.setClearColor(0x0b0e12, 1);
 

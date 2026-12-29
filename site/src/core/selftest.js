@@ -5,7 +5,7 @@ import { buildHeightfield, heightHash, isReady } from "../world/terrain.js";
 import { vehicleChecks } from "./selftest-vehicle.js";
 import { m5Checks } from "./selftest-m5.js";
 import { FX, NEEDS_COMPOSER } from "../render/fx.js";
-import { PCFShadowMap, VSMShadowMap } from "three";
+import { BasicShadowMap, PCFShadowMap } from "three";
 
 // Quality-first budgets count the reflection, shadow and post passes too.
 // They supersede the original single-pass limits; see README and PROGRESS.
@@ -102,9 +102,11 @@ export async function runSelfTests(g) {
       assert(road.material.userData.parallax, "parallax occlusion missing");
       assert(g.assembly.materials.paintMat.userData.flake, "clearcoat flakes missing");
       assert(g.photoscans, "optional photoscan loader missing");
+      assert(g.props.meshes[5].material.displacementMap && g.props.meshes[5].material.displacementScale > 0, "displaced rock missing");
     }
-    if (bits & FX.REFLECTION) assert(g.graphics.reflection && g.graphics.carReflection, "dynamic reflection missing");
-    if (bits & FX.PARTICLES) assert(g.graphics.particles && g.graphics.smoke, "tyre particles or volume smoke missing");
+    if (bits & FX.REFLECTION) assert(g.graphics.reflection && g.graphics.carReflection &&
+      (g.water.mode !== "shader" || g.graphics.lakeReflection), "dynamic reflection missing");
+    if (bits & FX.PARTICLES) assert(g.graphics.particles?.flow?.map && g.graphics.smoke, "flow particles or volume smoke missing");
     if (bits & FX.SSS) assert(g.props.meshes[1].material.userData.scattering, "foliage transmission missing");
     if (bits & NEEDS_COMPOSER) assert(g.post, "post-processing did not load");
     for (const [flag, key] of [[FX.BLOOM, "bloom"], [FX.GRADE, "grade"], [FX.AO, "ao"],
@@ -115,10 +117,13 @@ export async function runSelfTests(g) {
       assert(g.post?.screen?.pass.uniforms.tDepth.value, "scene depth missing");
     }
     if (bits & FX.MOTION) assert(g.post?.objectMotion, "per-object velocity pass missing");
-    if (bits & FX.VOLUMETRIC) assert(g.post?.info.heatHaze, "heat haze missing");
-    if (bits & FX.SOFT_SHADOWS) assert(g.shadows.mode === "csm" && g.shadows.cascades >= 2, "cascaded shadows missing");
+    if (bits & FX.AO) assert(g.post?.info.gtao, "GTAO missing");
+    if (bits & FX.VOLUMETRIC) assert(g.post?.info.heatHaze && g.post?.info.shadowedVolume &&
+      g.post.screen.pass.uniforms.uVolumeShadowCount.value > 0, "shadowed volume or heat haze missing");
+    if (bits & FX.SOFT_SHADOWS) assert(g.shadows.mode === "csm" && g.shadows.cascades >= 2 &&
+      g.shadows.filter === "pcss", "cascaded PCSS shadows missing");
     const floatTargets = !!g.renderer.getContext().getExtension("EXT_color_buffer_float");
-    const expectedShadow = (bits & FX.SOFT_SHADOWS) && floatTargets ? VSMShadowMap : PCFShadowMap;
+    const expectedShadow = bits & FX.SOFT_SHADOWS ? BasicShadowMap : PCFShadowMap;
     assert(g.renderer.shadowMap.type === expectedShadow, "unexpected shadow fallback");
     assert(g.sky.sunIntensity > 1, "procedural sky radiance missing");
     if (floatTargets) assert(g.sky.envTexture, "HDR sky environment missing");
@@ -131,6 +136,9 @@ export async function runSelfTests(g) {
     assert(["shader", "standard-fallback"].includes(g.water.mode), "invalid water fallback");
     assert(["volume", "layer", "plain"].includes(g.sky.cloudMode), "invalid sky fallback");
     assert(g.sky.dome.position.distanceTo(g.camera.position) < 0.01, "sky does not follow camera");
+    assert(g.props.fractal.depth >= 3 && g.props.fractal.segments > g.props.fractal.tips &&
+      g.props.meshes[1].material.map === g.props.leafTexture && g.props.meshes[1].material.alphaTest > 0,
+      "fractal branches or alpha-masked leaf cards missing");
     assert(g.props.meshes[1].material.userData.wind && g.props.meshes[1].customDepthMaterial?.userData.wind,
       "wind or matching shadow deformation missing");
     assert(g.car.wheelOffsets.length === 4 && [...g.car.wheelOffsets].every((v) => Number.isFinite(v) && v >= -0.321 && v <= 0.401),

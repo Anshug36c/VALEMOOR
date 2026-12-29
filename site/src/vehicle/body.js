@@ -231,6 +231,9 @@ export function syncCarMesh(car, assembly) {
   g.rotation.y = Math.PI / 2 - car.heading; // mesh +Z → world (cos θ, sin θ)
   g.rotation.x = -car.pitch; // Rx(+θ) tips +Z nose-down; pitch>0 = nose-up
   g.rotation.z = -car.roll;  // mesh +X is the car's LEFT (forward=+Z), so negate
+  // Emissive tail lights brighten under braking and feed the HDR bloom pass.
+  const brake = Math.max(0, Math.min(1, Math.max(Number(car.lastInput?.brake) || 0, Number(car.lastInput?.handbrake) || 0)));
+  assembly.materials.tailMat.emissiveIntensity = 1.3 + 5.0 * brake;
   const spin = car.wheelSpin;
   for (let i = 0; i < 4; i++) {
     assembly.wheels[i].position.y = car.wheelRadius + (car.wheelOffsets?.[i] || 0);

@@ -1,5 +1,6 @@
 // Pooled, procedural tyre dust / road spray. One draw call, no images or DOM.
 import * as THREE from "three";
+import { createFlowMap, sampleFlowMap } from "./flow-map.js";
 
 const VERT = `
   attribute float aOpacity;
@@ -39,6 +40,8 @@ export function createParticles({ scene, tier = "high", seed = 1 }) {
   const opacity = new Float32Array(capacity);
   const sizes = new Float32Array(capacity);
   const random = rng32(seed);
+  const flow = { map: createFlowMap({ size: 64, seed: seed + 307 }), strength: 1.15, clock: 0 };
+  const flowVector = { x: 0, z: 0 };
   let cursor = 0, emission = 0, active = 0;
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
@@ -74,6 +77,7 @@ export function createParticles({ scene, tier = "high", seed = 1 }) {
   function update(dt, car) {
     if (!car || !Number.isFinite(dt) || dt <= 0) return;
     const speed = Math.abs(car.speed || 0);
+    flow.clock = (flow.clock + dt) % 36000;
     emission += Math.min(80, Math.max(0, speed - 2) * 2.1 + Math.abs(car.slip || 0) * 12) * dt;
     while (emission >= 1) { emit(car); emission--; }
     active = 0;
@@ -83,6 +87,12 @@ export function createParticles({ scene, tier = "high", seed = 1 }) {
       if (!life[i]) { opacity[i] = 0; continue; }
       active++;
       const p = i * 3;
+      // Read a smoothly interpolated flow vector in world space. The field
+      // scrolls slowly while its encoded, periodic map stays deterministic.
+      sampleFlowMap(flow.map, (positions[p] + flow.clock * 0.7) / 150,
+        (positions[p + 2] - flow.clock * 0.45) / 150, flowVector);
+      velocities[p] += flowVector.x * flow.strength * dt;
+      velocities[p + 2] += flowVector.z * flow.strength * dt;
       positions[p] += velocities[p] * dt;
       positions[p + 1] += velocities[p + 1] * dt;
       positions[p + 2] += velocities[p + 2] * dt;
@@ -97,8 +107,8 @@ export function createParticles({ scene, tier = "high", seed = 1 }) {
   }
   function resize(height, dpr = 1) { material.uniforms.uScale.value = Math.max(1, height * dpr * 0.85); }
   return {
-    points, update, resize, capacity,
+    points, update, resize, capacity, flow,
     get active() { return active; },
-    dispose() { scene.remove(points); geometry.dispose(); material.dispose(); },
+    dispose() { scene.remove(points); geometry.dispose(); material.dispose(); flow.map.dispose(); },
   };
 }

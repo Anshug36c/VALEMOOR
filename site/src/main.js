@@ -30,7 +30,7 @@ import { createMenu } from "./ui/menu.js";
 import { createTouch } from "./ui/touch.js";
 import { runSelfTests } from "./core/selftest.js";
 
-const BUILD = "m11.0";
+const BUILD = "m12.0";
 const SEED = 20261224;
 const TRAFFIC_BY_TIER = { high: 10, mid: 7, low: 4 };
 
@@ -87,7 +87,7 @@ async function boot() {
   scene.add(sun, sun.target);
   const shadows = fxBits & FX.SOFT_SHADOWS
     ? createCascadedShadows({ scene, camera, sunLight: sun, sunDir: sky.sunDir, tier,
-      soft: renderer.shadowMap.type === THREE.VSMShadowMap, CSM })
+      soft: true, CSM })
     : createShadows(sun, sky.sunDir, tier, { soft: false });
   const graphics = createGraphics({ renderer, scene, camera, tier, bits: fxBits, seed: SEED });
 
@@ -99,9 +99,11 @@ async function boot() {
   stage("Carving lakes…", 61);
   const lakes = configureLakes(roads, SEED);
   const water = createWater({ scene, renderer, lakes, sky });
+  graphics.attachWater(water);
 
   stage("Growing forests…", 68);
-  const props = createProps({ scene, tier, roads, seed: SEED ^ 0xa11ce, scattering: !!(fxBits & FX.SSS), sunDir: sky.sunDir });
+  const props = createProps({ scene, tier, roads, seed: SEED ^ 0xa11ce, scattering: !!(fxBits & FX.SSS),
+    sunDir: sky.sunDir, displacementMap: graphics.terrainMaps?.height || null });
 
   stage("Streaming world…", 80);
   const terrainMat = new THREE.MeshStandardMaterial({
@@ -302,7 +304,7 @@ async function boot() {
   document.getElementById("loading")?.classList.add("hidden");
   loop.start();
   const postReady = fxBits & NEEDS_COMPOSER
-    ? createPost({ renderer, scene, camera, tier, bits: fxBits, sunDir: sky.sunDir, sunColor: sky.sunColor,
+    ? createPost({ renderer, scene, camera, tier, bits: fxBits, sunDir: sky.sunDir, sunColor: sky.sunColor, shadows,
       getMoving: () => [driver.assembly.group, ...traffic.cars.map((car) => car.mesh)],
       getCar: () => driver.car })
       .then((p) => { post = p; diag.set("fx", { bits: fxBits, ...p.info }); return p; },

@@ -1,4 +1,4 @@
-// HDR scene → depth-aware AO/shafts/motion → bloom → output → colour grade.
+// HDR scene → GTAO/volume/shafts/motion → bloom → output → colour grade.
 // Addons load after the first frame; ?fx=0 retains the direct-render fallback.
 import * as THREE from "three";
 import { GRADE_SHADER, gradeCompiles } from "./grade.js";
@@ -8,7 +8,7 @@ import { createObjectMotion } from "./object-motion.js";
 
 export { FX, ALL_FX, NEEDS_COMPOSER, parseFx } from "./fx.js";
 
-export async function createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor, getMoving = () => [], getCar = () => null }) {
+export async function createPost({ renderer, scene, camera, tier, bits, sunDir, sunColor, shadows = null, getMoving = () => [], getCar = () => null }) {
   const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }, { ShaderPass }] = await Promise.all([
     import("three/addons/postprocessing/EffectComposer.js"),
     import("three/addons/postprocessing/RenderPass.js"),
@@ -33,8 +33,9 @@ export async function createPost({ renderer, scene, camera, tier, bits, sunDir, 
 
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
-  const screen = needsDepth && screenCompiles(gl)
-    ? createScreenController({ ShaderPass, camera, sunDir, sunColor, bits }) : null;
+  const volume = !!(bits & FX.VOLUMETRIC), shadowCompare = renderer.shadowMap.type === THREE.PCFShadowMap;
+  const screen = needsDepth && screenCompiles(gl, { volume, shadowCompare })
+    ? createScreenController({ ShaderPass, camera, sunDir, sunColor, bits, shadows, tier, shadowCompare }) : null;
   const objectMotion = screen && (bits & FX.MOTION) ? createObjectMotion({ renderer, camera, getMoving }) : null;
   screen?.setObjectMotion(objectMotion);
   if (screen) composer.addPass(screen.pass); // reads the beauty pass's own depth
@@ -78,13 +79,14 @@ export async function createPost({ renderer, scene, camera, tier, bits, sunDir, 
     resize,
     info: {
       hdr, samples, bloom: !!bloom, grade: !!grade,
-      ao: !!screen && !!(bits & FX.AO),
+      ao: !!screen && !!(bits & FX.AO), gtao: !!screen && !!(bits & FX.AO),
+      shadowedVolume: !!screen && !!(bits & FX.VOLUMETRIC) && !!shadows,
       volumetric: !!screen && !!(bits & FX.VOLUMETRIC),
       motion: !!screen && !!(bits & FX.MOTION),
       objectMotion: !!objectMotion,
       heatHaze: !!screen && !!(bits & FX.VOLUMETRIC),
     },
-    grade,
+    grade, bloom,
     screen, objectMotion,
     dispose() {
       window.removeEventListener("resize", resize);
